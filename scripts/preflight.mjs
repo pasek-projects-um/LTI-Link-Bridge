@@ -23,8 +23,26 @@ export function inspectDeployment(config, registration) {
   const secretNames=['HMAC_KEY_V1','HMAC_KEY_V2','SESSION_SECRET','TOOL_PRIVATE_JWK','CANVAS_API_TOKENS'];
   for(const key of secretNames)if(Object.hasOwn(vars,key))issues.push(key+' must be a Worker secret, not a wrangler vars entry');
   if(vars.ENABLE_LOCAL_HTTP==='1')issues.push('ENABLE_LOCAL_HTTP cannot be enabled in a test/production deployment');
+  // HTML pages need both Canvas iframe ancestry and the signed Deep Linking
+  // response form POST to be explicitly authorized.
+  const frames=typeof vars.CANVAS_ALLOWED_ORIGINS==='string'
+    ?vars.CANVAS_ALLOWED_ORIGINS.split(',').map(x=>x.trim()).filter(Boolean):[];
+  if(!frames.length)issues.push('CANVAS_ALLOWED_ORIGINS must specify approved exact HTTPS Canvas origin(s)');
+  const accepted=new Set();
+  for(const raw of frames){
+    try {
+      const u=new URL(raw);
+      if(u.protocol!=='https:'||u.username||u.password||u.pathname!=='/'||u.search||u.hash)
+        issues.push('CANVAS_ALLOWED_ORIGINS requires bare HTTPS origins: '+raw);
+      else accepted.add(u.origin);
+    }catch{issues.push('Invalid CANVAS_ALLOWED_ORIGINS entry');}
+  }
   if(vars.RETENTION_ENABLED==='1')issues.push('Educational-record retention is enabled; require separate institutional sign-off');
   if(registration){
+    try{
+      const authOrigin=new URL(registration.auth_url).origin;
+      if(!accepted.has(authOrigin))issues.push('Canvas authentication origin must be listed in CANVAS_ALLOWED_ORIGINS');
+    }catch{/* URL validation below reports the precise problem. */}
     const values=['issuer','client_id','deployment_id','auth_url','jwks_url','institution'];
     for(const key of values)if(typeof registration[key]!=='string'||!registration[key].trim())issues.push('Registration missing '+key);
     for(const key of ['issuer','auth_url','jwks_url','canvas_api_origin']){

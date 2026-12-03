@@ -10,7 +10,7 @@ import { createLiveSession, getOpenLiveSession, getLatestLiveSession, admittedTo
 
 interface Env {
   DB: D1Database; HMAC_KEY_V1: string; HMAC_KEY_V2?: string; HMAC_ACTIVE_VERSION?: string; SESSION_SECRET: string;
-  TOOL_PRIVATE_JWK?: string; PUBLIC_BASE_URL: string; SESSION_TTL_SECONDS?: string;
+  TOOL_PRIVATE_JWK?: string; PUBLIC_BASE_URL: string; SESSION_TTL_SECONDS?: string; CANVAS_ALLOWED_ORIGINS?: string;
   DESTINATION_ALLOWLIST?: string; ENABLE_LOCAL_HTTP?: string; CANVAS_API_TOKENS?: string;
   RETENTION_ENABLED?: string; RETENTION_LAUNCH_DAYS?: string; RETENTION_IDENTITY_DAYS?: string; RETENTION_AUDIT_DAYS?: string;
 }
@@ -27,9 +27,31 @@ const cookieName='bridge_session';
 const securityHeaders: Record<string,string> = {
   'X-Content-Type-Options':'nosniff',
   'Referrer-Policy':'no-referrer',
-  'Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; form-action 'self' https: http://localhost:*; frame-ancestors https: http://localhost:*; base-uri 'none'",
+  'Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
   'Cache-Control':'no-store',
 };
+/**
+ * Canvas framing and the Deep Linking form POST must use approved exact origins.
+ * Without an institutional allowlist the application fails closed to framing;
+ * local simulation alone permits its fixed loopback Canvas origin.
+ */
+function canvasContentSecurityPolicy(env:Env):string {
+  const entries=(env.CANVAS_ALLOWED_ORIGINS||'').split(',').map(x=>x.trim()).filter(Boolean);
+  if(isLocalDevelopment(env))entries.push('http://localhost:8788');
+  const origins=[...new Set(entries.map(raw=>{
+    const parsed=new URL(raw);
+    const local=isLocalDevelopment(env)&&parsed.protocol==='http:'&&
+      ['localhost','127.0.0.1','[::1]'].includes(parsed.hostname);
+    if(parsed.protocol!=='https:'&&!local)throw new Error('Invalid Canvas origin protocol');
+    if(parsed.username||parsed.password||parsed.pathname!=='/'||parsed.search||parsed.hash)
+      throw new Error('Canvas framing entry must be an exact origin');
+    return parsed.origin;
+  }))];
+  const list=origins.join(' ');
+  return "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; "+
+    "form-action 'self'"+(list?' '+list:'')+"; frame-ancestors "+
+    (list||"'none'")+"; base-uri 'none'";
+}
 function response(body:string, status=200, type='text/html; charset=utf-8', headers:Record<string,string>={}) {
   return new Response(body,{status,headers:{...securityHeaders,'Content-Type':type,...headers}});
 }
@@ -42,7 +64,17 @@ function timeCell(value:unknown):string {
 }
 async function parseForm(req:Request) { const data=await req.formData(); return Object.fromEntries([...data].map(([k,v])=>[k,String(v)])); }
 async function registration(env:Env,issuer:string,clientId:string):Promise<Registration|null> {
-  return env.DB.prepare('SELECT * FROM deployments WHERE issuer=? AND client_id=? LIMIT 1').bind(issuer,clientId).first<Registration>();
+  // The deployment ID is authenticated only after JWT verification. At OIDC
+  // initiation, permit a shared issuer/client only if all its registrations
+  // agree on the platform authentication and signing-key endpoints.
+  const matches=await env.DB.prepare('SELECT * FROM deployments WHERE issuer=? AND client_id=? ORDER BY id')
+    .bind(issuer,clientId).all<Registration>();
+  const registrations=matches.results;
+  if(!registrations.length)return null;
+  if(registrations.some(reg=>reg.auth_url!==registrations[0].auth_url ||
+    reg.jwks_url!==registrations[0].jwks_url))
+    throw new Error('Conflicting platform registrations for shared issuer/client');
+  return registrations[0];
 }
 function instructor(claims:Launch):boolean {const roles=claims[roleClaim];const teachingAssistant='http://purl.imsglobal.org/vocab/lis/v2/membership#TeachingAssistant';return Array.isArray(roles) && roles.some((r:string)=>r===INSTRUCTOR || r===ADMIN || r===teachingAssistant);}
 // Historical links pin their key version; a new active key only affects newly
@@ -135,7 +167,7 @@ async function verifyLaunch(req:Request,env:Env) {
   if(!stored || stored.consumed_at!==null || stored.expires_at<Math.floor(Date.now()/1000))throw new Error('Expired or reused OIDC state');
   const registration=await env.DB.prepare('SELECT * FROM deployments WHERE id=?').bind(stored.deployment_id).first<Registration>();
   if(!registration)throw new Error('Unknown deployment');
-  const claims=await verifyPlatformJwt(idToken,registration,stored.nonce) as Launch;
+  const claims=await verifyPlatformJwt(idToken,registration,stored.nonce,isLocalDevelopment(env)) as Launch;
   // Multiple LTI deployments can share the same issuer and client ID.
   // Resolve the actual deployment from the *verified* signed claim rather than
   // selecting whichever registration SQLite happened to return at OIDC start.
@@ -446,7 +478,7 @@ async function handleDeepLink(req:Request,env:Env,claims:Launch,reg:Registration
 }
 async function launch(req:Request,env:Env):Promise<Response>{
   let parsed;
-  try{parsed=await verifyLaunch(req,env);}catch(e){return error(403,`LTI authentication failed: ${e instanceof Error?e.message:'invalid token'}`);}
+  try{parsed=await verifyLaunch(req,env);}catch{return error(403,'Canvas could not verify this launch. Reopen the activity from Canvas or contact your instructor.');}
   const {claims,registration:reg,token}=parsed;
   try {
     if(claims[messageClaim]==='LtiDeepLinkingRequest')return await handleDeepLink(req,env,claims,reg);
@@ -465,7 +497,7 @@ async function launch(req:Request,env:Env):Promise<Response>{
     const nextPath=`/instructor?course=${encodeURIComponent(course)}&deployment=${encodeURIComponent(reg.id)}`;
     const resume=await makeInstructorTicket(env,String(claims.sub),course,reg.id,nextPath);
     return response(html('Instructor dashboard',`<p>Open the dashboard in a new tab to avoid Canvas iframe cookie restrictions.</p><a href="${escapeHtml(resume)}" target="_blank" rel="noopener">Open course dashboard</a>`),200,'text/html; charset=utf-8',{'Set-Cookie':cookie});
-  }catch(e){return error(500,e instanceof Error?e.message:'Unexpected launch error');}
+  }catch{return error(500,'This activity could not be opened. Contact your instructor and provide the time of the error.');}
 }
 async function dashboard(req:Request,env:Env):Promise<Response>{
   const url=new URL(req.url),course=url.searchParams.get('course')||'',deploy=url.searchParams.get('deployment')||'';
@@ -800,6 +832,9 @@ async function createLink(req:Request,env:Env):Promise<Response>{
 }
 export default {
   async fetch(req:Request,env:Env):Promise<Response>{
+    // Intercept *every* route, including redirects and errors, so no response
+    // inherits the generic frame-ancestors https: fallback.
+    const result=await (async ():Promise<Response>=>{
     try{
       const path=new URL(req.url).pathname;
       if(path==='/health')return response(JSON.stringify({status:'ok'}),200,'application/json');
@@ -818,7 +853,15 @@ export default {
       if(path==='/instructor/export'&&req.method==='GET')return exportCsv(req,env);
       if(path==='/')return response(html('LTI Link Bridge','<p>Launch from your learning management system to access this tool.</p>'));
       return error(404,'Not found');
-    }catch(e){return error(500,e instanceof Error?e.message:'Unhandled server error');}
+    }catch{return error(500,'The bridge encountered an unexpected error. Please contact your instructor.');}
+    })();
+    try {
+      const headers=new Headers(result.headers);
+      headers.set('Content-Security-Policy',canvasContentSecurityPolicy(env));
+      return new Response(result.body,{status:result.status,statusText:result.statusText,headers});
+    }catch {
+      return error(500,'The bridge security configuration is unavailable.');
+    }
   },
   async scheduled(_event:ScheduledController,env:Env):Promise<void>{
     await runRetention(env);
