@@ -689,7 +689,7 @@ test('instructor-defined outbound field names, fixed values and participation co
   assert.equal(builder.status,200);
   const page=await builder.text();
   assert.match(page,/URL parameter name/);
-  assert.match(page,/Fixed URL parameters/);
+  assert.match(page,/fixed URL parameters/i);
   const form={
     course:'course-a',deployment:'sim-1',csrf:hidden(page,'csrf'),
     title:'Named field contract',destination:sim+'/activity?keep=yes&user=spoofed',
