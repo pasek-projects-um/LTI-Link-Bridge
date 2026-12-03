@@ -2,6 +2,37 @@
 
 A **work-in-progress** institution-agnostic LTI 1.3 Canvas tool for linking to instructor-approved external activities with keyed pseudonyms and durable per-launch logs. Cloudflare Workers + D1 + TypeScript. Not yet suitable for storing real student records or for institutional registration.
 
+## How instructors and students use the bridge
+
+The bridge connects a Canvas activity link to an approved external website without sending raw Canvas student IDs or names to that site. **Canvas controls assignment availability and due dates; the bridge controls verified launches and the pseudonymous identifiers supplied to the destination.** This is a development prototype, not an approved production service.
+
+### Instructor: set up an activity
+
+1. Launch the bridge from Canvas as an instructor using the institution-configured LTI 1.3 tool.
+2. Choose **Create activity link**. Provide a recognizable activity name and its approved HTTPS destination.
+3. Select **Student code scope**: course-specific (default), activity-specific, or shared across courses in one deployment. Wider scope means the external site can recognize the same student across more contexts.
+4. Select the **repeat-visit rule**: one successful visit per student; repeat visits to the same generation; or a new generation on every visit. A generation identifies an activity attempt. A launch ID identifies each successful Canvas visit. A destination must implement generation handling to restore an attempt.
+5. Decide which pseudonymous identifiers the destination needs. If section is required, the bridge will block students whose section cannot be resolved.
+6. Optionally require a **live class code**, then save the link. Start and manage those sessions from **Live class sessions** after saving.
+7. When using Canvas **Deep Linking**, save and return the configured link to Canvas. Set Canvas publication, due dates, availability windows, and assignment recipients in Canvas. Saving a link directly in the bridge does not create a Canvas assignment.
+
+### Student: open an activity
+
+1. Open the assigned activity from Canvas. The bridge verifies the Canvas launch, applies its configured access/reuse rules, and redirects to the approved external website if permitted.
+2. For an activity requiring a live-session code, enter the code given by the instructor. **After acceptance, return to Canvas and open the activity again.** A valid code admits the student to that session; it is not proof of being physically present.
+3. If the activity allows only one successful visit, later visits through that Canvas placement are refused. If repeat visits are enabled, the destination receives the same or a new generation ID according to the instructor's rule.
+4. If a student sees a section, code, or access error, they should contact their instructor. The bridge cannot override Canvas scheduling restrictions.
+
+### Understanding the dashboard
+
+- **Canvas click attempts:** Verified attempts that reach the bridge, including repeats refused by its one-visit rule. Clicks prevented by Canvas never reach the bridge.
+- **Successful launches / redirects:** Bridge requests that issued a redirect to the external activity. This does **not** prove the browser loaded the external website.
+- **Reported destination arrivals:** Optional events sent by a cooperating destination **server**; these are destination reports, not independent proof of attendance.
+- **Generations:** Activity attempts or instances. Several launches may belong to one generation.
+- **Students:** Distinct pseudonymous student codes within the selected reporting scope; these are not names or raw Canvas identifiers.
+
+The **identity mapping CSV contains sensitive student records** and requires institutional controls. CSV timestamps use UTC. The dashboard can display local browser times, but UTC-based daily groupings remain UTC.
+
 ## Optional in-class live sessions
 
 For synchronous classroom activities, select **Require an instructor-controlled in-class session code** when creating the bridge activity. Once the link is saved, the verified instructor opens **Live sessions** from the course dashboard, selects the activity, enters a session name, and starts a session. The bridge generates a random 10-character code (grouped as `XXXXX-XXXXX`) unless the instructor supplies a valid fixed code. Display this code in class; it appears only on the initial session-creation screen and is never stored in plaintext. Close a session to stop new admissions, with an option to permit students already admitted to resume.
