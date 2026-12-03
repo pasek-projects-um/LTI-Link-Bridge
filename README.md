@@ -51,6 +51,16 @@ The bridge records **every authenticated resource-launch attempt that reaches it
 
 Single-use and reuse rules are scoped to the **Canvas placement**, so two assignments referencing the same activity definition do not share a student's quota or generation. The resource-link ID is supplied by signed Canvas LTI claims, not by student-controlled query parameters. New migrations `0010_launch_attempts.sql` and `0011_placement_scoped_generations.sql` add click history and placement-specific generation identity. Click-attempt records follow the institution-approved launch retention period.
 
+## Configurable outbound URLs and survey participation codes
+
+When creating an activity, instructors can change the **outgoing URL parameter name** for each selected identifier without changing the underlying meaning of that identifier. For example, a destination that expects `student_code` rather than `user` can be configured accordingly. Canonical reserved names cannot be reused for a different field; names must be distinct and use simple URL-safe letters, digits, underscores or hyphens. Previously created links retain their original names.
+
+The **Additional fixed URL parameters** field accepts up to twelve lines of `name=value`, such as `study=pilot` or `wave=2`. Fixed fields cannot override any bridge-managed identifier. Existing unrelated destination query parameters and fragments are retained. **Do not put secrets, personal data, passwords or bearer credentials into URL parameters**: they may appear in browser history and destination access logs.
+
+The optional **Stable participation code** is a keyed pseudonym unique to the Canvas student and activity link. The same student receives the same code on later visits to that activity, even though each successful visit gets a new launch ID; a different activity link receives a different participation code. An external survey can record this code in its response dataset to support a separate offline join. It is **not** a sign-in credential or proof of completion.
+
+These options require D1 migration `0013_forwarding_configuration.sql`. This feature does not yet include persistent randomized study-group assignment or a full snapshot of outbound query parameters in every launch record; those are tracked separately as scope and audit gaps.
+
 ## Activity generation policies
 
 Every activity has a **per-student generation policy**, selected when the instructor creates the Canvas link:
