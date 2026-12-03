@@ -478,7 +478,7 @@ async function handleDeepLink(req:Request,env:Env,claims:Launch,reg:Registration
 }
 async function launch(req:Request,env:Env):Promise<Response>{
   let parsed;
-  try{parsed=await verifyLaunch(req,env);}catch(e){return error(403,`LTI authentication failed: ${e instanceof Error?e.message:'invalid token'}`);}
+  try{parsed=await verifyLaunch(req,env);}catch{return error(403,'Canvas could not verify this launch. Reopen the activity from Canvas or contact your instructor.');}
   const {claims,registration:reg,token}=parsed;
   try {
     if(claims[messageClaim]==='LtiDeepLinkingRequest')return await handleDeepLink(req,env,claims,reg);
