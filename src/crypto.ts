@@ -30,15 +30,20 @@ export async function fingerprint(token: string): Promise<string> {
   return b64url(new Uint8Array(await crypto.subtle.digest('SHA-256',encoder.encode(token))));
 }
 const keys = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
-export function platformKeys(url: string) {
+export function platformKeys(url: string, allowLocalHttp = false) {
   const parsed = new URL(url);
-  if (!['https:','http:'].includes(parsed.protocol)) throw new Error('Invalid JWKS URL');
+  const isLocalHttp = allowLocalHttp && parsed.protocol === 'http:' &&
+    ['localhost','127.0.0.1','[::1]'].includes(parsed.hostname);
+  if (parsed.protocol !== 'https:' && !isLocalHttp) throw new Error('JWKS must use HTTPS outside the local simulator');
+  if (parsed.username || parsed.password || parsed.hash) throw new Error('Invalid JWKS URL');
+  if (['localhost','127.0.0.1','[::1]'].includes(parsed.hostname) && !isLocalHttp)
+    throw new Error('Loopback JWKS is only allowed for local simulation');
   let value = keys.get(url);
   if (!value) { value = createRemoteJWKSet(parsed, { cooldownDuration: 30000, cacheMaxAge: 300000 }); keys.set(url,value); }
   return value;
 }
-export async function verifyPlatformJwt(token: string, registration: {issuer:string;client_id:string;jwks_url:string}, nonce: string) {
-  const { payload, protectedHeader } = await jwtVerify(token,platformKeys(registration.jwks_url),{
+export async function verifyPlatformJwt(token: string, registration: {issuer:string;client_id:string;jwks_url:string}, nonce: string, allowLocalHttp = false) {
+  const { payload, protectedHeader } = await jwtVerify(token,platformKeys(registration.jwks_url,allowLocalHttp),{
     issuer:registration.issuer,audience:registration.client_id,algorithms:['RS256'],clockTolerance:60,
     requiredClaims:['iat','exp','nonce','sub','iss','aud']
   });
