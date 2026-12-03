@@ -192,7 +192,7 @@ async function liveCodePrompt(
     .bind(ticket,deploy,course,link.id,resource,user,userCode,session.id,expires).run();
   const action='/lti/live-code';
   return response(html('Join live class session',
-    '<p>Your instructor has opened a live class session for this activity. Enter the code shown in class to join it.</p><p>After your code is accepted, return to Canvas and click the activity again to open it.</p>'+
+    '<p>Your instructor has opened a live class session for this activity. Enter the in-class code shown by your instructor to join it.</p><p>After your code is accepted, return to Canvas and click the activity again to open it.</p>'+
     '<p>Session: '+escapeHtml(session.label)+'</p>'+
     '<form method="post" action="'+action+'">'+
     '<input type="hidden" name="ticket" value="'+escapeHtml(ticket)+'">'+
