@@ -778,7 +778,7 @@ async function createLink(req:Request,env:Env):Promise<Response>{
       const destination=validatedDeepLinkReturn(returnUrl,reg,env);
       return response(html('Return to Canvas',`<form id="return" method="post" action="${escapeHtml(destination.toString())}"><input type="hidden" name="JWT" value="${escapeHtml(token)}"><button>Return link to Canvas</button></form>`));
     }
-    return response(html('Link saved',`<p>Saved activity: <strong>${escapeHtml(form.title)}</strong>. Bridge link ID: <code>${escapeHtml(id)}</code></p><p>Saving here does not create a Canvas assignment. Use the Canvas external-tool / Deep Linking workflow to place this link for students; configure publishing, availability and due dates in Canvas.</p><a href="/instructor?course=${encodeURIComponent(course)}&deployment=${encodeURIComponent(deploy)}">Dashboard</a>`));
+    return response(html('Link saved',`<p>Saved activity: <strong>${escapeHtml(form.title)}</strong>. Link ID: <code>${escapeHtml(id)}</code></p><p>Saving here does not create a Canvas assignment. Use the Canvas external-tool / Deep Linking workflow to place this link for students; configure publishing, availability and due dates in Canvas.</p><a href="/instructor?course=${encodeURIComponent(course)}&deployment=${encodeURIComponent(deploy)}">Dashboard</a>`));
   }
   if(returnUrl&&!validDeepContext)return error(403,'Expired, reused, or invalid Deep Linking context');
   if(!returnUrl&&deepChallenge)return error(403,'Invalid Deep Linking context');
