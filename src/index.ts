@@ -192,12 +192,12 @@ async function liveCodePrompt(
     .bind(ticket,deploy,course,link.id,resource,user,userCode,session.id,expires).run();
   const action='/lti/live-code';
   return response(html('Join live class session',
-    '<p>This activity requires the in-class code supplied by your instructor.</p>'+
+    '<p>Your instructor has opened a live class session for this activity. Enter the code shown in class to join it.</p><p>After your code is accepted, return to Canvas and click the activity again to open it.</p>'+
     '<p>Session: '+escapeHtml(session.label)+'</p>'+
     '<form method="post" action="'+action+'">'+
     '<input type="hidden" name="ticket" value="'+escapeHtml(ticket)+'">'+
     '<label>In-class code <input name="code" autocomplete="one-time-code" required maxlength="32"></label>'+
-    '<button>Join live session</button></form>'));
+    '<button>Check code</button></form>'));
 }
 
 /**
@@ -221,9 +221,9 @@ async function submitLiveCode(req:Request,env:Env):Promise<Response>{
     course:challenge.course_id,link:challenge.link_id,
     canvasUserId:challenge.user_id,userCode:challenge.user_code,code:form.code||''
   });
-  if(result.status==='incorrect')return error(403,'Incorrect class code. Return to Canvas to try again.');
-  if(result.status==='rate_limited')return error(429,'Too many incorrect codes. Try again later.');
-  if(result.status==='closed')return error(409,'This live session has closed.');
+  if(result.status==='incorrect')return error(403,'That class code was not accepted. Return to Canvas, open this activity again, and check the code with your instructor.');
+  if(result.status==='rate_limited')return error(429,'Too many incorrect code attempts for this session. Wait before trying again, then reopen the activity from Canvas.');
+  if(result.status==='closed')return error(409,'The instructor has closed this live session. Ask your instructor whether another session will be opened.');
   const used=await env.DB.prepare(`UPDATE live_code_challenges SET consumed_at=?
     WHERE ticket=? AND consumed_at IS NULL AND expires_at>=?`)
     .bind(Math.floor(Date.now()/1000),ticket,Math.floor(Date.now()/1000)).run();
@@ -298,22 +298,22 @@ async function manageLiveSessions(req:Request,env:Env):Promise<Response>{
       '"><input type="hidden" name="csrf" value="'+csrf+
       '"><input type="hidden" name="link_id" value="'+escapeHtml(s.link_id)+
       '"><input type="hidden" name="session_id" value="'+escapeHtml(s.id)+
-      '"><label><input type="checkbox" name="allow_resume" checked> Allow admitted students to resume</label>'+
-      '<button name="action" value="close">Close</button></form>':
+      '"><label><input type="checkbox" name="allow_resume" checked> Let previously admitted students return after closing</label>'+
+      '<button name="action" value="close">Close session to new students</button></form>':
       (s.allow_admitted_resume?'Resumption allowed':'Fully closed'))+'</td></tr>').join('');
   const codeMessage=revealCode?
     '<section><h2>Class code — display now</h2><p><strong>'+escapeHtml(revealCode)+
     '</strong></p><p>This code is shown only now. It is not stored in plaintext.</p></section>':'';
   const body='<nav><a href="/instructor?'+base+'">Dashboard</a></nav>'+
     codeMessage+'<h2>Start an in-class session</h2>'+
-    '<p>Canvas determines assignment dates and eligibility. This code controls membership in the shared in-class environment.</p>'+
+    '<p>Use a live session when students should join the same activity room during class. First choose an activity configured to require a class code, then start a session and show its code to students.</p><p>Students open the activity from Canvas, enter the code, then return to Canvas and open it again. The bridge remembers admission to that session. Canvas still controls assignment access, publishing, and dates; a shared code does not verify physical attendance.</p>'+
     '<form method="post"><input type="hidden" name="course" value="'+escapeHtml(course)+
     '"><input type="hidden" name="deployment" value="'+escapeHtml(deploy)+
     '"><input type="hidden" name="csrf" value="'+csrf+
     '"><label>Activity <select name="link_id">'+choices+
     '</select></label><label>Session name <input name="label" maxlength="120" value="Live class" required></label>'+
     '<label>Optional fixed code <input name="code" maxlength="16" placeholder="Generated automatically"></label>'+
-    '<button name="action" value="start">Start session</button></form>'+
+    '<p class="field-help">Leave the optional fixed code blank to generate a random code. The code is displayed only once after the session starts; save it or display it immediately.</p><button name="action" value="start">Start session and show code</button></form>'+
     '<h2>Recent sessions</h2><table><tr><th>Activity</th><th>Session</th><th>Status</th><th>Admitted</th>'+
     '<th>Incorrect codes</th><th>Started (UTC)</th><th>Controls</th></tr>'+sessionRows+'</table>';
   return response(html('Live class sessions',body));
@@ -365,9 +365,9 @@ async function handleResource(env:Env,claims:Launch,reg:Registration,token:strin
       const latest=await getLatestLiveSession(env.DB,reg.id,course,link.id);
       // Never silently redirect someone into an older closed class cohort
       // after the instructor has ended the latest session.
-      if(!latest)return error(409,'This activity requires an instructor to open a live class session.');
+      if(!latest)return error(409,'This activity needs a live class session, but your instructor has not started one yet. Try again after the session begins.');
       if(!latest.allow_admitted_resume || !await admittedToSession(env.DB,latest.id,user)){
-        return error(409,'The most recent live session is closed to this student.');
+        return error(409,'The latest class session is closed and cannot accept this launch. Ask your instructor whether a new session will be opened.');
       }
       liveSessionId=latest.id;
     }
@@ -407,7 +407,7 @@ async function handleResource(env:Env,claims:Launch,reg:Registration,token:strin
     return error(503,'Launch could not be logged; destination not opened');
   }
   if(recorded.status==='already_used'){
-    return error(409,'You have already opened this activity. This link can only be used once per student.');
+    return error(409,'You have already used your one allowed launch for this Canvas activity. This link is configured for one successful visit per student; contact your instructor if you need another attempt.');
   }
   if(recorded.status==='duplicate_launch'){
     return error(409,'This launch has already been processed. Launch again from Canvas.');
