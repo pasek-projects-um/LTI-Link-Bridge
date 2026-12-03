@@ -84,7 +84,7 @@ export async function recordVerifiedLaunch(
       FROM link_generations WHERE ${generationWhere} AND last_launch_id=?`)
       .bind(launchId,tokenFingerprint,occurredAt,deploymentId,institution,
         courseId,courseCode,userCode,sectionCode,linkId,destinationOrigin,
-        resourceLinkId,'recorded','issued',keyVersion,liveSessionId,...generationBindings,launchId),
+        resourceLinkId,'recorded','pending',keyVersion,liveSessionId,...generationBindings,launchId),
 
     // Identity data are written only for successful launch records.
     db.prepare(`INSERT OR IGNORE INTO identities
@@ -133,4 +133,25 @@ export async function recordVerifiedLaunch(
     .bind(launchId).first<{generation_id:string}>();
   if(!recorded?.generation_id)throw new Error('Recorded generation could not be found');
   return {status:'recorded',generationId:recorded.generation_id};
+}
+
+/**
+ * Finalize a recorded launch before issuing its HTTP redirect.
+ *
+ * Saving the ordered query pairs (including fixed and preexisting fields)
+ * before returning 303 ensures the instructor's CSV reflects what the
+ * destination URL actually contained. The pending -> issued transition is
+ * one-way; it never reconstructs historic values from a changed link.
+ *
+ * A failed finalization must prevent the HTTP redirect; a pending record is
+ * separately inspectable for operator reconciliation.
+ */
+export async function finalizeVerifiedLaunch(db:D1Database,launchId:string,target:string):Promise<boolean>{
+  const parsed=new URL(target);
+  const outbound=JSON.stringify([...parsed.searchParams.entries()]);
+  const result=await db.prepare(`UPDATE launches
+    SET outbound_query_json=?,redirect_status='issued'
+    WHERE id=? AND redirect_status='pending'`)
+    .bind(outbound,launchId).run();
+  return result.meta.changes===1;
 }
