@@ -34,7 +34,7 @@ function response(body:string, status=200, type='text/html; charset=utf-8', head
   return new Response(body,{status,headers:{...securityHeaders,'Content-Type':type,...headers}});
 }
 function error(status:number, message:string) { return response(`<h1>${status}</h1><p>${escapeHtml(message)}</p>`,status); }
-function html(title:string,body:string) {return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title><style>body{font:16px system-ui;max-width:1100px;margin:3rem auto;padding:0 1rem;color:#182234}nav{display:flex;gap:1rem;margin:1rem 0}a{color:#2451a0}input,select,button{padding:.55rem;margin:.3rem}table{border-collapse:collapse;width:100%}td,th{padding:.6rem;border-bottom:1px solid #ddd;text-align:left}label{display:block;margin:.4rem}section{padding:1rem;background:#f5f7fb;margin:1rem 0;border-radius:.4rem}</style><h1>${escapeHtml(title)}</h1>${body}</html>`;}
+function html(title:string,body:string) {return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title><style>body{font:16px system-ui;max-width:1100px;margin:3rem auto;padding:0 1rem;color:#182234}nav{display:flex;gap:1rem;margin:1rem 0}a{color:#2451a0}input,select,button{padding:.55rem;margin:.3rem}.field-help{margin:.1rem .3rem .85rem;color:#45546a;max-width:70ch;font-size:.92rem;line-height:1.45}h2{margin-top:1.7rem}label{font-weight:500}table{border-collapse:collapse;width:100%}td,th{padding:.6rem;border-bottom:1px solid #ddd;text-align:left}label{display:block;margin:.4rem}section{padding:1rem;background:#f5f7fb;margin:1rem 0;border-radius:.4rem}</style><h1>${escapeHtml(title)}</h1>${body}</html>`;}
 function timeCell(value:unknown):string {
   const stamp=String(value??'');
   if(!stamp)return '—';
@@ -192,12 +192,12 @@ async function liveCodePrompt(
     .bind(ticket,deploy,course,link.id,resource,user,userCode,session.id,expires).run();
   const action='/lti/live-code';
   return response(html('Join live class session',
-    '<p>This activity requires the in-class code supplied by your instructor.</p>'+
+    '<p>Your instructor has opened a live class session for this activity. Enter the in-class code shown by your instructor to join it.</p><p>After your code is accepted, return to Canvas and click the activity again to open it.</p>'+
     '<p>Session: '+escapeHtml(session.label)+'</p>'+
     '<form method="post" action="'+action+'">'+
     '<input type="hidden" name="ticket" value="'+escapeHtml(ticket)+'">'+
     '<label>In-class code <input name="code" autocomplete="one-time-code" required maxlength="32"></label>'+
-    '<button>Join live session</button></form>'));
+    '<button>Check code</button></form>'));
 }
 
 /**
@@ -221,9 +221,9 @@ async function submitLiveCode(req:Request,env:Env):Promise<Response>{
     course:challenge.course_id,link:challenge.link_id,
     canvasUserId:challenge.user_id,userCode:challenge.user_code,code:form.code||''
   });
-  if(result.status==='incorrect')return error(403,'Incorrect class code. Return to Canvas to try again.');
-  if(result.status==='rate_limited')return error(429,'Too many incorrect codes. Try again later.');
-  if(result.status==='closed')return error(409,'This live session has closed.');
+  if(result.status==='incorrect')return error(403,'That class code was not accepted. Return to Canvas, open this activity again, and check the code with your instructor.');
+  if(result.status==='rate_limited')return error(429,'Too many incorrect code attempts for this session. Wait before trying again, then reopen the activity from Canvas.');
+  if(result.status==='closed')return error(409,'The instructor has closed this live session. Ask your instructor whether another session will be opened.');
   const used=await env.DB.prepare(`UPDATE live_code_challenges SET consumed_at=?
     WHERE ticket=? AND consumed_at IS NULL AND expires_at>=?`)
     .bind(Math.floor(Date.now()/1000),ticket,Math.floor(Date.now()/1000)).run();
@@ -298,22 +298,22 @@ async function manageLiveSessions(req:Request,env:Env):Promise<Response>{
       '"><input type="hidden" name="csrf" value="'+csrf+
       '"><input type="hidden" name="link_id" value="'+escapeHtml(s.link_id)+
       '"><input type="hidden" name="session_id" value="'+escapeHtml(s.id)+
-      '"><label><input type="checkbox" name="allow_resume" checked> Allow admitted students to resume</label>'+
-      '<button name="action" value="close">Close</button></form>':
+      '"><label><input type="checkbox" name="allow_resume" checked> Let previously admitted students return after closing</label>'+
+      '<button name="action" value="close">Close session to new students</button></form>':
       (s.allow_admitted_resume?'Resumption allowed':'Fully closed'))+'</td></tr>').join('');
   const codeMessage=revealCode?
     '<section><h2>Class code — display now</h2><p><strong>'+escapeHtml(revealCode)+
     '</strong></p><p>This code is shown only now. It is not stored in plaintext.</p></section>':'';
   const body='<nav><a href="/instructor?'+base+'">Dashboard</a></nav>'+
     codeMessage+'<h2>Start an in-class session</h2>'+
-    '<p>Canvas determines assignment dates and eligibility. This code controls membership in the shared in-class environment.</p>'+
+    '<p>Use a live session when students should join the same activity room during class. First choose an activity configured to require a class code, then start a session and show its code to students.</p><p>Students open the activity from Canvas, enter the code, then return to Canvas and open it again. The bridge remembers admission to that session. Canvas still controls assignment access, publishing, and dates; a shared code does not verify physical attendance.</p>'+
     '<form method="post"><input type="hidden" name="course" value="'+escapeHtml(course)+
     '"><input type="hidden" name="deployment" value="'+escapeHtml(deploy)+
     '"><input type="hidden" name="csrf" value="'+csrf+
     '"><label>Activity <select name="link_id">'+choices+
     '</select></label><label>Session name <input name="label" maxlength="120" value="Live class" required></label>'+
     '<label>Optional fixed code <input name="code" maxlength="16" placeholder="Generated automatically"></label>'+
-    '<button name="action" value="start">Start session</button></form>'+
+    '<p class="field-help">Leave the optional fixed code blank to generate a random code. The code is displayed only once after the session starts; save it or display it immediately.</p><button name="action" value="start">Start session and show code</button></form>'+
     '<h2>Recent sessions</h2><table><tr><th>Activity</th><th>Session</th><th>Status</th><th>Admitted</th>'+
     '<th>Incorrect codes</th><th>Started (UTC)</th><th>Controls</th></tr>'+sessionRows+'</table>';
   return response(html('Live class sessions',body));
@@ -365,9 +365,9 @@ async function handleResource(env:Env,claims:Launch,reg:Registration,token:strin
       const latest=await getLatestLiveSession(env.DB,reg.id,course,link.id);
       // Never silently redirect someone into an older closed class cohort
       // after the instructor has ended the latest session.
-      if(!latest)return error(409,'This activity requires an instructor to open a live class session.');
+      if(!latest)return error(409,'This activity needs a live class session, but your instructor has not started one yet. Try again after the session begins.');
       if(!latest.allow_admitted_resume || !await admittedToSession(env.DB,latest.id,user)){
-        return error(409,'The most recent live session is closed to this student.');
+        return error(409,'The latest class session is closed and cannot accept this launch. Ask your instructor whether a new session will be opened.');
       }
       liveSessionId=latest.id;
     }
@@ -407,7 +407,7 @@ async function handleResource(env:Env,claims:Launch,reg:Registration,token:strin
     return error(503,'Launch could not be logged; destination not opened');
   }
   if(recorded.status==='already_used'){
-    return error(409,'You have already opened this activity. This link can only be used once per student.');
+    return error(409,'You have already used your one allowed launch for this Canvas activity. This link is configured for one successful visit per student; contact your instructor if you need another attempt.');
   }
   if(recorded.status==='duplicate_launch'){
     return error(409,'This launch has already been processed. Launch again from Canvas.');
@@ -506,14 +506,14 @@ async function dashboard(req:Request,env:Env):Promise<Response>{
   const summaryByActivity=byActivity.results.map(r=>'<tr><td><a href="/instructor?'+base+'&link='+encodeURIComponent(r.link_id)+'">'+escapeHtml(r.title)+'</a></td><td>'+escapeHtml(r.total)+'</td><td>'+escapeHtml(r.students)+'</td><td>'+escapeHtml(r.generations)+'</td></tr>').join('');
   const summaryByStudent=byStudent.results.map(r=>'<tr><td><a href="/instructor?'+base+'&user='+encodeURIComponent(r.user_code)+'">'+escapeHtml(r.user_code)+'</a></td><td>'+escapeHtml(r.total)+'</td><td>'+escapeHtml(r.activities)+'</td><td>'+escapeHtml(r.generations)+'</td><td>'+timeCell(r.last_launch)+'</td></tr>').join('');
   const tables='<section><h2>Launches by day (UTC)</h2><table><tr><th>Day</th><th>Launches</th></tr>'+summaryByDay+'</table></section>'+
-    '<section><h2>Activity summary</h2><table><tr><th>Activity</th><th>Launches</th><th>Unique students</th><th>Generations</th></tr>'+summaryByActivity+'</table></section>'+
-    '<section><h2>Student summary</h2><table><tr><th>Pseudonymous user</th><th>Launches</th><th>Activities</th><th>Generations</th><th>Last launch (UTC)</th></tr>'+summaryByStudent+'</table><small>Top 100 students by launch count; filter the student code to view the complete history.</small></section>';
+    '<section><h2>Activity summary</h2><p>Each launch is a successful redirect issued by the bridge. A generation represents an activity attempt; depending on the reuse policy, several launches can share one generation.</p><table><tr><th>Activity</th><th>Launches</th><th>Unique students</th><th>Generations</th></tr>'+summaryByActivity+'</table></section>'+
+    '<section><h2>Student summary</h2><p>Student codes are pseudonyms, not Canvas user IDs. The scope selected when the link was created determines whether codes are shared across activities.</p><table><tr><th>Pseudonymous user</th><th>Launches</th><th>Activities</th><th>Generations</th><th>Last launch (UTC)</th></tr>'+summaryByStudent+'</table><small>Top 100 students by launch count; filter the student code to view the complete history.</small></section>';
 
   const filter=`<form method="get"><input type="hidden" name="course" value="${escapeHtml(course)}"><input type="hidden" name="deployment" value="${escapeHtml(deploy)}"><label>Activity <select name="link"><option value="">All</option>${linkOptions}</select></label><label>Student code <input name="user" value="${escapeHtml(filterUser)}"></label><label>From UTC <input name="since" placeholder="2026-01-01T00:00:00Z" value="${escapeHtml(since)}"></label><label>Until UTC <input name="until" placeholder="2026-12-31T23:59:59Z" value="${escapeHtml(until)}"></label><button>Filter</button></form>`;
   const exportFilter=(filterLink?'&link='+encodeURIComponent(filterLink):'')+(filterUser?'&user='+encodeURIComponent(filterUser):'')+(since?'&since='+encodeURIComponent(since):'')+(until?'&until='+encodeURIComponent(until):'');
-  const exports=`<p><a href="/instructor/export?${base}&type=attempts${exportFilter}">Export verified click attempts (CSV)</a> · <a href="/instructor/export?${base}&type=launches${exportFilter}">Export matching launches (CSV)</a> · <a href="/instructor/export?${base}&type=identities">Export identity mapping (CSV)</a></p>`;
+  const exports=`<p><a href="/instructor/export?${base}&type=attempts${exportFilter}">Export Canvas click attempts (CSV)</a> · <a href="/instructor/export?${base}&type=launches${exportFilter}">Export successful redirects (CSV)</a> · <a href="/instructor/export?${base}&type=identities">Export student identity mapping (CSV — sensitive records)</a></p>`;
   const next=new URL(url);next.searchParams.set('page',String(page+1));
-  return response(html('LTI Link Bridge · Course dashboard',`<nav><a href="/instructor/create?${base}">Create link</a> <a href="/instructor/live?${base}">Live sessions</a> <a href="/instructor/sections?${base}">Manage sections</a> <a href="/instructor/arrival?${base}">Arrival callbacks</a></nav><section><b>${attemptCounts?.total||0}</b> verified click attempts · <b>${attemptCounts?.blocked||0}</b> blocked repeat attempts · <b>${counts?.total||0}</b> launches · <b>${counts?.confirmed_arrivals||0}</b> reported arrivals · <b>${counts?.students||0}</b> students · <b>${counts?.links||0}</b> activities · <b>${counts?.generations||0}</b> generations<br>First ${timeCell(counts?.first_launch)} · Last ${timeCell(counts?.last_launch)}</section>${filter}${exports}${tables}<h2>Verified click attempt history</h2><p>Includes repeat clicks blocked by the bridge. Canvas may prevent access before a request reaches this tool.</p><table><tr><th>Timestamp (UTC)</th><th>Activity</th><th>Student code</th><th>Outcome</th><th>Generation</th><th>Live session</th></tr>${attemptHistory}</table><h2>Chronological successful launch history</h2><p data-local-timezone>Times shown in UTC; browser-local times load automatically.</p><table><tr><th>Timestamp (UTC)</th><th>Activity</th><th>Student code</th><th>Generation</th><th>Live session</th><th>Section</th><th>Redirect</th><th>Destination opened (UTC)</th></tr>${tbody}</table><p>Page ${page} · <a href="${escapeHtml(next.pathname+next.search)}">Next page</a></p><script defer src="/static/dashboard.js"></script>`));
+  return response(html('LTI Link Bridge · Course dashboard',`<p>This dashboard reports launches of external activities that students accessed through verified Canvas links. Use Create link to configure activities; Live sessions to manage class codes; Manage sections for manually assigned section IDs; and Arrival callbacks only if the external activity has a cooperating server.</p><nav><a href="/instructor/create?${base}">Create activity link</a> <a href="/instructor/live?${base}">Live class sessions</a> <a href="/instructor/sections?${base}">Manage student sections</a> <a href="/instructor/arrival?${base}">Destination arrival reporting</a></nav><section><b>${attemptCounts?.total||0}</b> verified click attempts · <b>${attemptCounts?.blocked||0}</b> blocked repeat attempts · <b>${counts?.total||0}</b> launches · <b>${counts?.confirmed_arrivals||0}</b> reported arrivals · <b>${counts?.students||0}</b> students · <b>${counts?.links||0}</b> activities · <b>${counts?.generations||0}</b> generations<br>First ${timeCell(counts?.first_launch)} · Last ${timeCell(counts?.last_launch)}</section>${filter}${exports}${tables}<h2>Canvas click attempts received by this bridge</h2><p>Includes authenticated Canvas clicks that reached this bridge, even repeat clicks blocked by the one-visit rule. Canvas may prevent a click from reaching this tool, and visits directly to an external website are not counted.</p><table><tr><th>Timestamp (UTC)</th><th>Activity</th><th>Student code</th><th>Outcome</th><th>Generation</th><th>Live session</th></tr>${attemptHistory}</table><h2>Successful bridge redirects to activities</h2><p data-local-timezone>Times are converted to your browser’s local time zone when available; otherwise UTC is displayed. CSV exports always use UTC. A successful launch means the bridge issued a redirect, not necessarily that the destination opened.</p><table><tr><th>Timestamp (UTC)</th><th>Activity</th><th>Student code</th><th>Generation</th><th>Live session</th><th>Section</th><th>Redirect</th><th>Destination opened (UTC)</th></tr>${tbody}</table><p>Page ${page} · <a href="${escapeHtml(next.pathname+next.search)}">Next page</a></p><script defer src="/static/dashboard.js"></script>`));
 }
 // Export every row using stable keyset pagination, rather than silently
 // truncating education records at an arbitrary LIMIT.
@@ -638,7 +638,7 @@ async function manageSections(req:Request,env:Env):Promise<Response>{
     '<button name="action" value="add">Add membership</button> <button name="action" value="remove">Remove instructor mapping</button></form>';
   return response(html('Instructor section mappings',
     '<p><a href="/instructor?course='+encodeURIComponent(course)+'&deployment='+encodeURIComponent(deploy)+'">Back to dashboard</a></p>'+
-    '<p>'+escapeHtml(status)+'</p><p>Students must first launch an activity before section mapping. Multiple section memberships are supported. This manual mapping has not been verified against the Canvas API. An instructor-entered section takes precedence; otherwise the first lexicographically sorted Canvas section is used. Canvas API memberships are refreshed during section-enabled launches when the institution has configured an API token; on API failure, existing mappings remain available.</p>'+
+    '<p>'+escapeHtml(status)+'</p><p>A student must first open an activity through Canvas so this bridge can verify their identity. You can then add or remove an instructor-managed section mapping. Multiple section memberships are supported; manual mappings have not been verified against the Canvas API. An instructor-entered section takes precedence; otherwise the first lexicographically sorted Canvas section is used. Canvas API memberships are refreshed during section-enabled launches when the institution has configured an API token; on API failure, existing mappings remain available.</p>'+
     form+'<h2>Observed students and sections</h2><table><tr><th>Canvas user ID</th><th>Name</th><th>Section IDs</th></tr>'+rows+'</table>'+
     '<p>Showing up to 500 observed students. This interface never exposes mappings to students or destination websites.</p>'));
 }
@@ -718,7 +718,7 @@ async function manageArrivalKeys(req:Request,env:Env):Promise<Response>{
   const tableRows=rows.results.map(r=>'<tr><td>'+escapeHtml(r.title)+'</td><td>'+escapeHtml(r.updated_at||'Not configured')+'</td></tr>').join('');
   return response(html('Destination arrival callbacks',
     '<p><a href="/instructor?course='+encodeURIComponent(course)+'&deployment='+encodeURIComponent(deploy)+'">Dashboard</a></p>'+
-    '<p>Optional: a destination server can explicitly report page arrivals and activity events. Redirects alone do not prove arrival. Rotate the secret if a destination server is compromised; previous credentials become invalid.</p>'+
+    '<p>Optional: a cooperating destination server can report that it received a student visit or activity event. Without this, the bridge only knows it issued a redirect, not that the destination opened. Rotate the secret if a destination server is compromised; previous credentials become invalid.</p>'+
     '<form method="post"><input type="hidden" name="course" value="'+escapeHtml(course)+'">'+
     '<input type="hidden" name="deployment" value="'+escapeHtml(deploy)+'">'+
     '<input type="hidden" name="csrf" value="'+csrf+'">'+
@@ -778,15 +778,25 @@ async function createLink(req:Request,env:Env):Promise<Response>{
       const destination=validatedDeepLinkReturn(returnUrl,reg,env);
       return response(html('Return to Canvas',`<form id="return" method="post" action="${escapeHtml(destination.toString())}"><input type="hidden" name="JWT" value="${escapeHtml(token)}"><button>Return link to Canvas</button></form>`));
     }
-    return response(html('Link saved',`<p>Saved ${escapeHtml(form.title)}. Link ID: <code>${escapeHtml(id)}</code></p><a href="/instructor?course=${encodeURIComponent(course)}&deployment=${encodeURIComponent(deploy)}">Dashboard</a>`));
+    return response(html('Link saved',`<p>Saved activity: <strong>${escapeHtml(form.title)}</strong>. Link ID: <code>${escapeHtml(id)}</code></p><p>Saving here does not create a Canvas assignment. Use the Canvas external-tool / Deep Linking workflow to place this link for students; configure publishing, availability and due dates in Canvas.</p><a href="/instructor?course=${encodeURIComponent(course)}&deployment=${encodeURIComponent(deploy)}">Dashboard</a>`));
   }
   if(returnUrl&&!validDeepContext)return error(403,'Expired, reused, or invalid Deep Linking context');
   if(!returnUrl&&deepChallenge)return error(403,'Invalid Deep Linking context');
   const csrf=await hmac(env.SESSION_SECRET,'create',deploy,course,session.user,returnUrl,data,deepChallenge);
   const generationOptions=(['once_per_student','reuse_generation','new_each_time'] as GenerationMode[])
     .map(mode=>`<option value="${mode}" ${mode==='new_each_time'?'selected':''}>${generationModeLabel(mode)}</option>`).join('');
-  const checked=(name:string,yes:boolean)=>`<label><input type="checkbox" name="${name}" ${yes?'checked':''}> Forward ${name}</label>`;
-  return response(html('Create external activity link',`<form method="post"><input type="hidden" name="course" value="${escapeHtml(course)}"><input type="hidden" name="deployment" value="${escapeHtml(deploy)}"><input type="hidden" name="return" value="${escapeHtml(returnUrl)}"><input type="hidden" name="data" value="${escapeHtml(data)}"><input type="hidden" name="deep_challenge" value="${escapeHtml(deepChallenge)}"><input type="hidden" name="csrf" value="${csrf}"><label>Activity name <input name="title" required maxlength="120"></label><label>Destination URL <input name="destination" type="url" required size="70" placeholder="https://example.edu/activity"></label><label>User code scope <select name="scope"><option value="course">Within course (default)</option><option value="global">Global within deployment</option><option value="activity">Within activity</option></select></label><label>Activity reuse <select name="generation_mode">${generationOptions}</select></label><label><input type="checkbox" name="live_code"> Require an instructor-controlled in-class session code</label><p>Once per student blocks repeat visits. Reopen uses the same generation ID on each visit. New generation creates a fresh generation ID on each visit. Every successful visit gets its own launch ID.</p>${checked('user',true)}${checked('course_code',true)}${checked('section',false)}${checked('link',true)}${checked('launch',true)}<label><input type="checkbox" name="section_required"> Require resolved section to launch</label><button>Save ${returnUrl?'and return to Canvas':''}</button></form>`));
+  const forwardedParameters:Record<string,{label:string;help:string}>={
+    user:{label:'Student pseudonym',help:'A stable code for the student within the selected scope. It is not their Canvas ID.'},
+    course_code:{label:'Course pseudonym',help:'A code identifying the Canvas course without exposing its Canvas course ID.'},
+    section:{label:'Section pseudonym',help:'Available only when the student’s section has been resolved. Use this for section-specific activities.'},
+    link:{label:'Activity link ID',help:'Identifies this bridge activity link; useful when one destination serves several activities.'},
+    launch:{label:'Unique launch ID',help:'A new identifier for each successful visit from Canvas.'}
+  };
+  const checked=(name:string,yes:boolean)=>{
+    const field=forwardedParameters[name];
+    return `<label><input type="checkbox" name="${name}" ${yes?'checked':''}> Include ${field.label}</label><p class="field-help">${field.help}</p>`;
+  };
+  return response(html('Create external activity link',`<form method="post"><input type="hidden" name="course" value="${escapeHtml(course)}"><input type="hidden" name="deployment" value="${escapeHtml(deploy)}"><input type="hidden" name="return" value="${escapeHtml(returnUrl)}"><input type="hidden" name="data" value="${escapeHtml(data)}"><input type="hidden" name="deep_challenge" value="${escapeHtml(deepChallenge)}"><input type="hidden" name="csrf" value="${csrf}"><p>Set up how students open an external activity from Canvas. The bridge checks their Canvas launch, creates the selected pseudonymous identifiers, and sends them to an approved destination. Canvas continues to manage publishing, due dates, and assignment availability.</p><h2>1. Choose the activity</h2><label>Activity name <input name="title" required maxlength="120"></label><p class="field-help">Shown to instructors in the bridge dashboard; choose a name that distinguishes this activity from other links.</p><label>Destination URL <input name="destination" type="url" required size="70" placeholder="https://example.edu/activity"></label><p class="field-help">The complete HTTPS address students should open. The destination host must be on the institution’s approved list. The bridge appends the selected identifiers to this URL.</p><h2>2. Choose student identification and repeat-visit rules</h2><label>Student code scope <select name="scope"><option value="course">Within course (default)</option><option value="global">Global within deployment</option><option value="activity">Within activity</option></select></label><p class="field-help">Within course: the same student gets the same pseudonym across activities in this course. Within activity: different pseudonyms for different activities. Global within deployment: the same pseudonym across courses in this institution’s LTI deployment. No choice sends the student’s name or raw Canvas ID to the destination.</p><label>What happens when the same student opens this Canvas link again? <select name="generation_mode">${generationOptions}</select></label><p class="field-help">Once per student: only the first successful visit opens the destination. Reopen the same generation: later visits keep the same activity-attempt ID, but the destination must recognize it to restore progress. New generation each time: each visit starts with a new activity-attempt ID. Every successful visit also receives a unique launch ID. These rules apply separately to each Canvas placement.</p><h2>3. Optional live class code</h2><label><input type="checkbox" name="live_code"> Require a code for an instructor-managed live class session</label><p class="field-help">Students must enter a code from an open session before visiting the destination. After entering a valid code, students return to Canvas and open this activity again. Start and close sessions in Live sessions after saving this link. A shared code does not prove physical attendance.</p><h2>4. Choose which identifiers the destination receives</h2><p>These are pseudonymous identifiers added to the destination URL, not authentication credentials. Only enable fields the activity needs; the destination must not treat them as proof of identity.</p>${checked('user',true)}${checked('course_code',true)}${checked('section',false)}${checked('link',true)}${checked('launch',true)}<label><input type="checkbox" name="section_required"> Block launch until the student’s section is resolved</label><p class="field-help">Requires Section pseudonym to be enabled above. If no section is available from Canvas or an instructor mapping, the student cannot open the activity.</p><button>Save ${returnUrl?'and return to Canvas':'activity link'}</button><p class="field-help">${returnUrl?'This sends the new activity link back to Canvas through the current Deep Linking request.':'This saves the activity in the bridge. It does not create a Canvas assignment; use the institution’s Canvas Deep Linking workflow to place the link in Canvas.'}</p></form>`));
 }
 export default {
   async fetch(req:Request,env:Env):Promise<Response>{
