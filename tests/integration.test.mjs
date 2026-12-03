@@ -682,6 +682,66 @@ test('new generation mode creates a fresh generation for each launch',async()=>{
   assert.equal(a.searchParams.get('user'),b.searchParams.get('user'));
 });
 
+test('instructor-defined outbound field names, fixed values and participation code survive repeat visits',async()=>{
+  const teacher=await launch({role:'instructor',kind:'dashboard',user:'teacher-1'});
+  const cookie=teacher.post.headers.get('set-cookie').split(';')[0];
+  const builder=await fetch(bridge+'/instructor/create?course=course-a&deployment=sim-1',{headers:{Cookie:cookie}});
+  assert.equal(builder.status,200);
+  const page=await builder.text();
+  assert.match(page,/URL parameter name/);
+  assert.match(page,/fixed URL parameters/i);
+  const form={
+    course:'course-a',deployment:'sim-1',csrf:hidden(page,'csrf'),
+    title:'Named field contract',destination:sim+'/activity?keep=yes&user=spoofed',
+    scope:'course',generation_mode:'reuse_generation',
+    user:'on',course_code:'on',link:'on',launch:'on',participation:'on',
+    param_user:'student_code',param_course:'class_code',param_launch:'visit',
+    param_participation:'survey_participant',
+    fixed_params:'study=survey\nwave=2'
+  };
+  const created=await fetch(bridge+'/instructor/create',{
+    method:'POST',headers:{Cookie:cookie,Origin:bridge},body:new URLSearchParams(form)
+  });
+  assert.equal(created.status,200);
+  const id=(await created.text()).match(/Link ID: <code>([^<]+)<\/code>/)?.[1];
+  assert.ok(id);
+  const one=await launch({user:'named-contract-student',link:id});
+  const twice=await launch({user:'named-contract-student',link:id});
+  const other=await launch({user:'named-contract-other',link:id});
+  for(const result of [one,twice,other])assert.equal(result.post.status,303);
+  const a=new URL(one.post.headers.get('location'));
+  const b=new URL(twice.post.headers.get('location'));
+  const c=new URL(other.post.headers.get('location'));
+  assert.equal(a.searchParams.get('keep'),'yes');
+  assert.equal(a.searchParams.get('user'),null,'A preexisting spoofed user field must be stripped');
+  assert.match(a.searchParams.get('student_code'),/^U_/);
+  assert.match(a.searchParams.get('class_code'),/^C_/);
+  assert.match(a.searchParams.get('survey_participant'),/^P_/);
+  assert.equal(a.searchParams.get('study'),'survey');
+  assert.equal(a.searchParams.get('wave'),'2');
+  assert.equal(a.searchParams.get('survey_participant'),b.searchParams.get('survey_participant'));
+  assert.notEqual(a.searchParams.get('survey_participant'),c.searchParams.get('survey_participant'));
+  assert.notEqual(a.searchParams.get('visit'),b.searchParams.get('visit'));
+  assert.equal(a.searchParams.get('generation'),b.searchParams.get('generation'));
+});
+
+test('outbound configuration rejects colliding fields and reserved-name spoofing',async()=>{
+  const teacher=await launch({role:'instructor',kind:'dashboard',user:'teacher-1'});
+  const cookie=teacher.post.headers.get('set-cookie').split(';')[0];
+  const builder=await fetch(bridge+'/instructor/create?course=course-a&deployment=sim-1',{headers:{Cookie:cookie}});
+  const html=await builder.text();
+  const base={course:'course-a',deployment:'sim-1',csrf:hidden(html,'csrf'),
+    title:'Rejected forwarding fields',destination:sim+'/activity'};
+  for(const unsafe of [{param_user:'launch'}, {param_user:'bad name'}, {fixed_params:'user=forged'},
+    {fixed_params:'study=one\nstudy=two'}, {fixed_params:'launch=bad'}]){
+    const result=await fetch(bridge+'/instructor/create',{
+      method:'POST',headers:{Cookie:cookie,Origin:bridge},
+      body:new URLSearchParams({...base,...unsafe})
+    });
+    assert.equal(result.status,400,JSON.stringify(unsafe));
+  }
+});
+
 test('unknown generation policies are rejected rather than silently defaulted',async()=>{
   const teacher=await launch({role:'instructor',kind:'dashboard',user:'teacher-1'});
   const cookie=teacher.post.headers.get('set-cookie').split(';')[0];

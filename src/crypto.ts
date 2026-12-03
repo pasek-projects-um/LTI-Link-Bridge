@@ -23,7 +23,7 @@ export async function hmac(secret: string, ...parts: string[]): Promise<string> 
   const bytes = new Uint8Array(await crypto.subtle.sign('HMAC',key,encoder.encode(JSON.stringify(parts))));
   return b64url(bytes.slice(0,20)); // 160 bits
 }
-export async function pseudonym(secret: string, kind: 'U'|'C'|'S', version: string, ...parts: string[]): Promise<string> {
+export async function pseudonym(secret: string, kind: 'U'|'C'|'S'|'P', version: string, ...parts: string[]): Promise<string> {
   return kind + '_' + await hmac(secret,'lti-link-bridge',version,kind,...parts);
 }
 export async function fingerprint(token: string): Promise<string> {
