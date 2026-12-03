@@ -4,18 +4,24 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test tests/*.test.mjs",
+    "dev": "wrangler dev --local",
+    "test": "node --test tests/crypto.test.mjs tests/sdk.test.mjs tests/preflight.test.mjs",
     "typecheck": "tsc --noEmit",
-    "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
-    "db:migrate:local": "wrangler d1 migrations apply bridge --local"
+    "db:local": "wrangler d1 migrations apply DB --local",
+    "db:remote": "wrangler d1 migrations apply DB --remote",
+    "simulator:setup": "node simulator/setup.mjs",
+    "test:integration": "node --test tests/integration.test.mjs",
+    "preflight": "node scripts/preflight.mjs"
   },
   "dependencies": {
-    "jose": "^6.1.0"
+    "jose": "^6.0.0"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "^4.20261101.0",
-    "typescript": "^5.9.3",
-    "wrangler": "^4.45.0"
+    "@cloudflare/workers-types": "^5.20261110.1",
+    "typescript": "^5.9.0",
+    "wrangler": "^4.0.0"
+  },
+  "engines": {
+    "node": ">=20"
   }
 }

@@ -1,0 +1,826 @@
+import { LTI, INSTRUCTOR, ADMIN, randomId, urlToken, pseudonym, fingerprint, verifyPlatformJwt, signDeepLink, publicJwk, hmac } from './crypto.ts';
+import { buildDestination, allowedDestination, escapeHtml } from './links.ts';
+import { isLocalDevelopment, validatedDeepLinkReturn } from './policy.ts';
+import { runRetention } from './retention.ts';
+import { dashboardScript } from './dashboard-script.ts';
+import { lookupCanvasSections } from './canvas.ts';
+import { isGenerationMode, generationModeLabel, type GenerationMode } from './generation-policy.ts';
+import { recordVerifiedLaunch } from './launch-recording.ts';
+import { createLiveSession, getOpenLiveSession, getLatestLiveSession, admittedToSession, admitStudent, closeLiveSession, type LiveSession } from './live-sessions.ts';
+
+interface Env {
+  DB: D1Database; HMAC_KEY_V1: string; HMAC_KEY_V2?: string; HMAC_ACTIVE_VERSION?: string; SESSION_SECRET: string;
+  TOOL_PRIVATE_JWK?: string; PUBLIC_BASE_URL: string; SESSION_TTL_SECONDS?: string;
+  DESTINATION_ALLOWLIST?: string; ENABLE_LOCAL_HTTP?: string; CANVAS_API_TOKENS?: string;
+  RETENTION_ENABLED?: string; RETENTION_LAUNCH_DAYS?: string; RETENTION_IDENTITY_DAYS?: string; RETENTION_AUDIT_DAYS?: string;
+}
+type Registration = {id:string;institution:string;issuer:string;client_id:string;deployment_id:string;auth_url:string;jwks_url:string;deep_link_return_origins?:string|null;canvas_api_origin?:string|null};
+type Launch = Record<string,any>;
+type ActivityLink = Launch & {generation_mode?:GenerationMode;live_code_required?:number};
+const courseClaim = LTI + 'context';
+const resourceClaim = LTI + 'resource_link';
+const deploymentClaim = LTI + 'deployment_id';
+const messageClaim = LTI + 'message_type';
+const roleClaim = LTI + 'roles';
+const deepClaim = 'https://purl.imsglobal.org/spec/lti-dl/claim/deep_linking_settings';
+const cookieName='bridge_session';
+const securityHeaders: Record<string,string> = {
+  'X-Content-Type-Options':'nosniff',
+  'Referrer-Policy':'no-referrer',
+  'Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; form-action 'self' https: http://localhost:*; frame-ancestors https: http://localhost:*; base-uri 'none'",
+  'Cache-Control':'no-store',
+};
+function response(body:string, status=200, type='text/html; charset=utf-8', headers:Record<string,string>={}) {
+  return new Response(body,{status,headers:{...securityHeaders,'Content-Type':type,...headers}});
+}
+function error(status:number, message:string) { return response(`<h1>${status}</h1><p>${escapeHtml(message)}</p>`,status); }
+function html(title:string,body:string) {return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title><style>body{font:16px system-ui;max-width:1100px;margin:3rem auto;padding:0 1rem;color:#182234}nav{display:flex;gap:1rem;margin:1rem 0}a{color:#2451a0}input,select,button{padding:.55rem;margin:.3rem}.field-help{margin:.1rem .3rem .85rem;color:#45546a;max-width:70ch;font-size:.92rem;line-height:1.45}h2{margin-top:1.7rem}label{font-weight:500}table{border-collapse:collapse;width:100%}td,th{padding:.6rem;border-bottom:1px solid #ddd;text-align:left}label{display:block;margin:.4rem}section{padding:1rem;background:#f5f7fb;margin:1rem 0;border-radius:.4rem}</style><h1>${escapeHtml(title)}</h1>${body}</html>`;}
+function timeCell(value:unknown):string {
+  const stamp=String(value??'');
+  if(!stamp)return '—';
+  return '<time datetime="'+escapeHtml(stamp)+'" data-utc="'+escapeHtml(stamp)+'">'+escapeHtml(stamp)+' UTC</time>';
+}
+async function parseForm(req:Request) { const data=await req.formData(); return Object.fromEntries([...data].map(([k,v])=>[k,String(v)])); }
+async function registration(env:Env,issuer:string,clientId:string):Promise<Registration|null> {
+  return env.DB.prepare('SELECT * FROM deployments WHERE issuer=? AND client_id=? LIMIT 1').bind(issuer,clientId).first<Registration>();
+}
+function instructor(claims:Launch):boolean {const roles=claims[roleClaim];const teachingAssistant='http://purl.imsglobal.org/vocab/lis/v2/membership#TeachingAssistant';return Array.isArray(roles) && roles.some((r:string)=>r===INSTRUCTOR || r===ADMIN || r===teachingAssistant);}
+// Historical links pin their key version; a new active key only affects newly
+// created courses. Existing course links retain their original version.
+function activeKeyVersion(env:Env):string {
+  const version=env.HMAC_ACTIVE_VERSION || 'v1';
+  if(!['v1','v2'].includes(version))throw new Error('Unsupported active HMAC key version');
+  return version;
+}
+function keyForVersion(env:Env,version:string):string {
+  if(version==='v1')return env.HMAC_KEY_V1;
+  if(version==='v2' && env.HMAC_KEY_V2)return env.HMAC_KEY_V2;
+  throw new Error('Required HMAC secret is missing for version '+version);
+}
+function contextId(claims:Launch):string {const value=claims[courseClaim]?.id; if(typeof value!=='string' || !value) throw new Error('Missing course context');return value;}
+function resourceId(claims:Launch):string {const value=claims[resourceClaim]?.id; if(typeof value!=='string' || !value) throw new Error('Missing resource link');return value;}
+function cookieHeader(value:string,ttl:number,site:'None'|'Lax'='None') {return `${cookieName}=${value}; HttpOnly; Secure; SameSite=${site}; Path=/; Max-Age=${ttl}`;}
+async function sessionCookie(env:Env,user:string,course:string,deploy:string,site:'None'|'Lax'='None'):Promise<string>{
+  const configuredTtl=Number(env.SESSION_TTL_SECONDS || '14400');
+  const ttl=Number.isFinite(configuredTtl)?Math.max(300,Math.min(14400,Math.floor(configuredTtl))):14400;
+  const exp=Math.floor(Date.now()/1000)+ttl;
+  const data=[user,course,deploy,String(exp)].map(encodeURIComponent).join('|');
+  return cookieHeader(`${encodeURIComponent(data)}.${await hmac(env.SESSION_SECRET,'session',data)}`,ttl,site);
+}
+async function readSession(req:Request,env:Env):Promise<{user:string;course:string;deploy:string}|null>{
+  try {
+  const raw=req.headers.get('cookie')?.split(';').map(x=>x.trim()).find(x=>x.startsWith(cookieName+'='))?.slice(cookieName.length+1);
+  if(raw && raw.length>2048)return null;
+  if(!raw)return null;const last=raw.lastIndexOf('.');if(last<0)return null;
+  const data=decodeURIComponent(raw.slice(0,last));const signature=raw.slice(last+1);
+  if(signature!==await hmac(env.SESSION_SECRET,'session',data))return null;
+  const [user,course,deploy,exp]=data.split('|').map(decodeURIComponent);
+  if(!user||!course||!deploy||!/^\d+$/.test(exp)||Number(exp)<Date.now()/1000)return null;
+  return {user,course,deploy};
+  }catch{return null;}
+}
+async function authorize(req:Request,env:Env,course:string,deploy:string) {
+  const session=await readSession(req,env);
+  if(!session || session.course!==course || session.deploy!==deploy)return null;
+  const verified=await env.DB.prepare('SELECT user_id FROM instructors WHERE deployment_id=? AND course_id=? AND user_id=?').bind(deploy,course,session.user).first();
+  if(!verified)return null;
+  const recent=await env.DB.prepare('SELECT last_verified_at FROM instructors WHERE deployment_id=? AND course_id=? AND user_id=?').bind(deploy,course,session.user).first<{last_verified_at:string}>();
+  const configuredTtl=Number(env.SESSION_TTL_SECONDS||'14400');
+  const ttl=Number.isFinite(configuredTtl)?Math.max(300,Math.min(14400,Math.floor(configuredTtl))):14400;
+  return recent && Date.parse(recent.last_verified_at)>=Date.now()-ttl*1000 ? session:null;
+}
+async function makeInstructorTicket(env:Env,user:string,course:string,deploy:string,nextPath:string):Promise<string> {
+  if(!nextPath.startsWith('/instructor') || nextPath.startsWith('//'))throw new Error('Invalid continuation path');
+  const ticket=urlToken(32),expires=Math.floor(Date.now()/1000)+300;
+  await env.DB.prepare('INSERT INTO instructor_tickets(ticket,deployment_id,course_id,user_id,next_path,expires_at) VALUES(?,?,?,?,?,?)')
+    .bind(ticket,deploy,course,user,nextPath,expires).run();
+  return '/instructor/continue?ticket='+encodeURIComponent(ticket);
+}
+async function continueInstructor(req:Request,env:Env):Promise<Response> {
+  const ticket=new URL(req.url).searchParams.get('ticket')||'';
+  const stored=await env.DB.prepare('SELECT * FROM instructor_tickets WHERE ticket=?')
+    .bind(ticket).first<{deployment_id:string;course_id:string;user_id:string;next_path:string;expires_at:number;consumed_at:number|null}>();
+  const now=Math.floor(Date.now()/1000);
+  if(!stored || stored.consumed_at!==null || stored.expires_at<now)return error(403,'Expired or reused instructor continuation');
+  if(!stored.next_path.startsWith('/instructor') || stored.next_path.startsWith('//'))return error(403,'Invalid continuation');
+  const changed=await env.DB.prepare('UPDATE instructor_tickets SET consumed_at=? WHERE ticket=? AND consumed_at IS NULL AND expires_at>=?')
+    .bind(now,ticket,now).run();
+  if(changed.meta.changes!==1)return error(403,'Instructor continuation already used');
+  const cookie=await sessionCookie(env,stored.user_id,stored.course_id,stored.deployment_id,'Lax');
+  return response('',303,'text/plain',{'Set-Cookie':cookie,'Location':stored.next_path});
+}
+async function login(req:Request,env:Env):Promise<Response>{
+  const fields=req.method==='POST'?await parseForm(req):Object.fromEntries(new URL(req.url).searchParams);
+  const issuer=fields.iss,clientId=fields.client_id,target=fields.target_link_uri;
+  if(!issuer||!clientId||!target)return error(400,'Missing login initiation parameters');
+  const deployment=await registration(env,issuer,clientId);
+  if(!deployment)return error(403,'Unregistered platform/client');
+  let targetUrl:URL;try{targetUrl=new URL(target);}catch{return error(400,'Invalid target URI');}
+  if(targetUrl.toString()!==new URL('/lti/launch',env.PUBLIC_BASE_URL).toString())return error(400,'Invalid target URI');
+  const state=urlToken();const nonce=urlToken();const now=Math.floor(Date.now()/1000);
+  await env.DB.prepare('INSERT INTO oidc_states(state,nonce,deployment_id,created_at,expires_at) VALUES(?,?,?,?,?)').bind(state,nonce,deployment.id,now,now+600).run();
+  const redirect=new URL(deployment.auth_url);
+  redirect.searchParams.set('scope','openid');redirect.searchParams.set('response_type','id_token');redirect.searchParams.set('response_mode','form_post');
+  redirect.searchParams.set('prompt','none');redirect.searchParams.set('client_id',deployment.client_id);
+  redirect.searchParams.set('redirect_uri',new URL('/lti/launch',env.PUBLIC_BASE_URL).toString());
+  redirect.searchParams.set('state',state);redirect.searchParams.set('nonce',nonce);
+  if(fields.login_hint)redirect.searchParams.set('login_hint',fields.login_hint);
+  if(fields.lti_message_hint)redirect.searchParams.set('lti_message_hint',fields.lti_message_hint);
+  return Response.redirect(redirect.toString(),302);
+}
+async function verifyLaunch(req:Request,env:Env) {
+  const form=await parseForm(req);const state=form.state,idToken=form.id_token;
+  if(!state||!idToken)throw new Error('Missing state/token');
+  const stored=await env.DB.prepare('SELECT * FROM oidc_states WHERE state=?').bind(state).first<{nonce:string;deployment_id:string;expires_at:number;consumed_at:number|null}>();
+  if(!stored || stored.consumed_at!==null || stored.expires_at<Math.floor(Date.now()/1000))throw new Error('Expired or reused OIDC state');
+  const registration=await env.DB.prepare('SELECT * FROM deployments WHERE id=?').bind(stored.deployment_id).first<Registration>();
+  if(!registration)throw new Error('Unknown deployment');
+  const claims=await verifyPlatformJwt(idToken,registration,stored.nonce) as Launch;
+  // Multiple LTI deployments can share the same issuer and client ID.
+  // Resolve the actual deployment from the *verified* signed claim rather than
+  // selecting whichever registration SQLite happened to return at OIDC start.
+  const claimedDeployment=claims[deploymentClaim];
+  if(typeof claimedDeployment!=='string' || !claimedDeployment)throw new Error('Missing deployment claim');
+  const actualRegistration=await env.DB.prepare('SELECT * FROM deployments WHERE issuer=? AND client_id=? AND deployment_id=?')
+    .bind(registration.issuer,registration.client_id,claimedDeployment).first<Registration>();
+  if(!actualRegistration)throw new Error('Deployment mismatch');
+  if(actualRegistration.jwks_url!==registration.jwks_url || actualRegistration.auth_url!==registration.auth_url)
+    throw new Error('Inconsistent platform registration for deployment');
+  if(claims[LTI+'version']!=='1.3.0')throw new Error('Unsupported LTI version');
+  if(!['LtiResourceLinkRequest','LtiDeepLinkingRequest'].includes(claims[messageClaim]))throw new Error('Unsupported LTI message type');
+  if(!Array.isArray(claims[roleClaim]) || !claims[roleClaim].every((r:unknown)=>typeof r==='string'))throw new Error('Missing or invalid LTI roles');
+  const change=await env.DB.prepare('UPDATE oidc_states SET consumed_at=? WHERE state=? AND consumed_at IS NULL AND expires_at>=?').bind(Math.floor(Date.now()/1000),state,Math.floor(Date.now()/1000)).run();
+  if(change.meta.changes!==1)throw new Error('Replayed LTI state');
+  return {claims,registration:actualRegistration,token:idToken};
+}
+function getLinkId(claims:Launch):string | null {
+  const custom=claims[LTI+'custom'];
+  return typeof custom?.bridge_link_id==='string' ? custom.bridge_link_id : null;
+}
+async function refreshCanvasMembership(env:Env,reg:Registration,course:string,user:string):Promise<{source:'canvas'|'fallback'|'unconfigured';sections:string[];error?:string}>{
+  if(!reg.canvas_api_origin)return {source:'unconfigured',sections:[]};
+  try{
+    const sections=await lookupCanvasSections(reg,course,user,env);
+    if(sections===null)return {source:'unconfigured',sections:[]};
+    // A successful authoritative response replaces only Canvas-managed mappings.
+    // Instructor overrides remain untouched, and can coexist with Canvas sections.
+    const at=new Date().toISOString();
+    const statements=[
+      env.DB.prepare("DELETE FROM section_memberships WHERE deployment_id=? AND course_id=? AND user_id=? AND source='canvas'").bind(reg.id,course,user),
+      ...sections.map(id=>env.DB.prepare("INSERT OR IGNORE INTO section_memberships(deployment_id,course_id,user_id,section_id,source) VALUES(?,?,?,?,'canvas')").bind(reg.id,course,user,id))
+    ];
+    await env.DB.batch(statements);
+    return {source:'canvas',sections};
+  }catch{
+    // Never expose bearer tokens, URLs or API response bodies to students.
+    return {source:'fallback',sections:[],error:'Canvas section lookup unavailable'};
+  }
+}
+/**
+ * A code request uses a random, one-use database-backed continuation ticket.
+ * It is tied to the verified Canvas launch; the browser never supplies the
+ * Canvas user identity, session identifier, or activity binding itself.
+ */
+async function liveCodePrompt(
+  env:Env,deploy:string,course:string,link:ActivityLink,user:string,
+  userCode:string,resource:string,session:LiveSession
+):Promise<Response>{
+  const ticket=urlToken(32),expires=Math.floor(Date.now()/1000)+600;
+  await env.DB.prepare(`INSERT INTO live_code_challenges
+    (ticket,deployment_id,course_id,link_id,resource_link_id,user_id,user_code,
+     session_id,expires_at) VALUES(?,?,?,?,?,?,?,?,?)`)
+    .bind(ticket,deploy,course,link.id,resource,user,userCode,session.id,expires).run();
+  const action='/lti/live-code';
+  return response(html('Join live class session',
+    '<p>Your instructor has opened a live class session for this activity. Enter the in-class code shown by your instructor to join it.</p><p>After your code is accepted, return to Canvas and click the activity again to open it.</p>'+
+    '<p>Session: '+escapeHtml(session.label)+'</p>'+
+    '<form method="post" action="'+action+'">'+
+    '<input type="hidden" name="ticket" value="'+escapeHtml(ticket)+'">'+
+    '<label>In-class code <input name="code" autocomplete="one-time-code" required maxlength="32"></label>'+
+    '<button>Check code</button></form>'));
+}
+
+/**
+ * Verify a student's entry code and resume the original LTI request via
+ * a short-lived one-time ticket. Revalidation of the original JWT is not
+ * possible from this page; the ticket is derived only from a verified launch.
+ */
+async function submitLiveCode(req:Request,env:Env):Promise<Response>{
+  const url=new URL(req.url),origin=req.headers.get('origin');
+  if(origin&&origin!==url.origin)return error(403,'Cross-site live-session submission refused');
+  const form=await parseForm(req),ticket=form.ticket||'';
+  if(!/^[A-Za-z0-9_-]{30,100}$/.test(ticket))return error(403,'Invalid live-session ticket');
+  const challenge=await env.DB.prepare('SELECT * FROM live_code_challenges WHERE ticket=?')
+    .bind(ticket).first<{ticket:string;deployment_id:string;course_id:string;link_id:string;
+      resource_link_id:string;user_id:string;user_code:string;session_id:string;
+      expires_at:number;consumed_at:number|null}>();
+  if(!challenge||challenge.consumed_at!==null||challenge.expires_at<Math.floor(Date.now()/1000))
+    return error(403,'Expired or previously used live-session ticket');
+  const result=await admitStudent(env.DB,env.SESSION_SECRET,{
+    sessionId:challenge.session_id,deployment:challenge.deployment_id,
+    course:challenge.course_id,link:challenge.link_id,
+    canvasUserId:challenge.user_id,userCode:challenge.user_code,code:form.code||''
+  });
+  if(result.status==='incorrect')return error(403,'That class code was not accepted. Return to Canvas, open this activity again, and check the code with your instructor.');
+  if(result.status==='rate_limited')return error(429,'Too many incorrect code attempts for this session. Wait before trying again, then reopen the activity from Canvas.');
+  if(result.status==='closed')return error(409,'The instructor has closed this live session. Ask your instructor whether another session will be opened.');
+  const used=await env.DB.prepare(`UPDATE live_code_challenges SET consumed_at=?
+    WHERE ticket=? AND consumed_at IS NULL AND expires_at>=?`)
+    .bind(Math.floor(Date.now()/1000),ticket,Math.floor(Date.now()/1000)).run();
+  if(used.meta.changes!==1)return error(409,'Ticket already used. Launch again from Canvas.');
+  // A fresh Canvas launch supplies the authenticated identity, records a
+  // separate click, and enforces the configured generation policy.
+  return response(html('Live admission confirmed',
+    '<p>Code accepted. You are admitted to this live class session.</p>'+
+    '<p>Return to the activity in Canvas and open it again. You will not need to enter the code again for this session.</p>'));
+}
+
+/**
+ * Instructors configure live cohorts here; dates remain solely in Canvas.
+ * An active cohort accepts new students; a closed cohort cannot.
+ */
+async function manageLiveSessions(req:Request,env:Env):Promise<Response>{
+  const url=new URL(req.url);
+  const form=req.method==='POST'?await parseForm(req):Object.fromEntries(url.searchParams);
+  const course=form.course||'',deploy=form.deployment||'';
+  const teacher=await authorize(req,env,course,deploy);
+  if(!teacher)return error(403,'Verified instructor session required');
+  const csrf=await hmac(env.SESSION_SECRET,'live-sessions',deploy,course,teacher.user);
+  let revealCode='';
+  if(req.method==='POST'){
+    const origin=req.headers.get('origin');
+    if(origin&&origin!==url.origin)return error(403,'Cross-site class session request refused');
+    if(form.csrf!==csrf)return error(403,'Invalid live-session form token');
+    const link=await env.DB.prepare(`SELECT id,title,live_code_required FROM links
+      WHERE id=? AND course_id=? AND deployment_id=?`)
+      .bind(form.link_id||'',course,deploy)
+      .first<{id:string;title:string;live_code_required:number}>();
+    if(!link||!link.live_code_required)return error(400,'Choose a code-required activity in this course');
+    if(form.action==='start'){
+      const label=(form.label||'Live class').trim();
+      if(!label||label.length>120)return error(400,'Live-session name must be 1–120 characters');
+      try{
+        const created=await createLiveSession(env.DB,env.SESSION_SECRET,{
+          deployment:deploy,course,link:link.id,label,instructor:teacher.user,
+          code:form.code||undefined
+        });
+        revealCode=created.code;
+      }catch(e){return error(409,e instanceof Error?e.message:'Could not start live session');}
+    }else if(form.action==='close'){
+      const resume=form.allow_resume==='on';
+      const closed=await closeLiveSession(env.DB,form.session_id||'',deploy,course,link.id,resume);
+      if(!closed)return error(409,'Live session already closed or not found');
+    }else return error(400,'Unknown live-session action');
+    await env.DB.prepare(`INSERT INTO audit_events
+      (id,time,deployment_id,course_id,actor_id,action,details)
+      VALUES(?,?,?,?,?,?,?)`)
+      .bind(randomId(),new Date().toISOString(),deploy,course,teacher.user,
+        'live_session_'+form.action,JSON.stringify({link:link.id,session:form.session_id||null})).run();
+  }
+  const activities=await env.DB.prepare(`SELECT id,title FROM links
+    WHERE deployment_id=? AND course_id=? AND live_code_required=1 ORDER BY title`)
+    .bind(deploy,course).all<{id:string;title:string}>();
+  const sessions=await env.DB.prepare(`SELECT s.id,s.label,s.link_id,s.state,
+    s.allow_admitted_resume,s.created_at,s.closed_at,l.title,
+    (SELECT COUNT(*) FROM live_admissions a WHERE a.session_id=s.id) AS admitted,
+    (SELECT COUNT(*) FROM live_code_attempts a WHERE a.session_id=s.id AND a.result='incorrect') AS incorrect
+    FROM live_sessions s JOIN links l ON l.id=s.link_id
+    WHERE s.deployment_id=? AND s.course_id=?
+    ORDER BY s.created_at DESC LIMIT 100`)
+    .bind(deploy,course).all<Record<string,unknown>>();
+  const base='course='+encodeURIComponent(course)+'&deployment='+encodeURIComponent(deploy);
+  const choices=activities.results.map(a=>'<option value="'+escapeHtml(a.id)+'">'+escapeHtml(a.title)+'</option>').join('');
+  const sessionRows=sessions.results.map(s=>'<tr><td>'+escapeHtml(s.title)+'</td><td>'+escapeHtml(s.label)+
+    '</td><td>'+escapeHtml(s.state)+'</td><td>'+escapeHtml(s.admitted)+'</td><td>'+
+    escapeHtml(s.incorrect)+'</td><td>'+timeCell(s.created_at)+'</td><td>'+
+    (s.state==='open'?'<form method="post"><input type="hidden" name="course" value="'+escapeHtml(course)+
+      '"><input type="hidden" name="deployment" value="'+escapeHtml(deploy)+
+      '"><input type="hidden" name="csrf" value="'+csrf+
+      '"><input type="hidden" name="link_id" value="'+escapeHtml(s.link_id)+
+      '"><input type="hidden" name="session_id" value="'+escapeHtml(s.id)+
+      '"><label><input type="checkbox" name="allow_resume" checked> Let previously admitted students return after closing</label>'+
+      '<button name="action" value="close">Close session to new students</button></form>':
+      (s.allow_admitted_resume?'Resumption allowed':'Fully closed'))+'</td></tr>').join('');
+  const codeMessage=revealCode?
+    '<section><h2>Class code — display now</h2><p><strong>'+escapeHtml(revealCode)+
+    '</strong></p><p>This code is shown only now. It is not stored in plaintext.</p></section>':'';
+  const body='<nav><a href="/instructor?'+base+'">Dashboard</a></nav>'+
+    codeMessage+'<h2>Start an in-class session</h2>'+
+    '<p>Use a live session when students should join the same activity room during class. First choose an activity configured to require a class code, then start a session and show its code to students.</p><p>Students open the activity from Canvas, enter the code, then return to Canvas and open it again. The bridge remembers admission to that session. Canvas still controls assignment access, publishing, and dates; a shared code does not verify physical attendance.</p>'+
+    '<form method="post"><input type="hidden" name="course" value="'+escapeHtml(course)+
+    '"><input type="hidden" name="deployment" value="'+escapeHtml(deploy)+
+    '"><input type="hidden" name="csrf" value="'+csrf+
+    '"><label>Activity <select name="link_id">'+choices+
+    '</select></label><label>Session name <input name="label" maxlength="120" value="Live class" required></label>'+
+    '<label>Optional fixed code <input name="code" maxlength="16" placeholder="Generated automatically"></label>'+
+    '<p class="field-help">Leave the optional fixed code blank to generate a random code. The code is displayed only once after the session starts; save it or display it immediately.</p><button name="action" value="start">Start session and show code</button></form>'+
+    '<h2>Recent sessions</h2><table><tr><th>Activity</th><th>Session</th><th>Status</th><th>Admitted</th>'+
+    '<th>Incorrect codes</th><th>Started (UTC)</th><th>Controls</th></tr>'+sessionRows+'</table>';
+  return response(html('Live class sessions',body));
+}
+
+async function handleResource(env:Env,claims:Launch,reg:Registration,token:string):Promise<Response>{
+  const course=contextId(claims),resource=resourceId(claims),user=String(claims.sub);
+  const configured=getLinkId(claims);
+  const bound=await env.DB.prepare('SELECT link_id FROM link_resources WHERE deployment_id=? AND course_id=? AND resource_link_id=?').bind(reg.id,course,resource).first<{link_id:string}>();
+  // A previously bound Canvas placement is authoritative. A signed custom
+  // claim from another placement must never silently rebind that resource.
+  if(bound && configured && bound.link_id!==configured)return error(403,'Conflicting resource binding');
+  const link=configured
+    ? await env.DB.prepare('SELECT * FROM links WHERE id=? AND course_id=? AND deployment_id=?').bind(configured,course,reg.id).first<ActivityLink>()
+    : await env.DB.prepare('SELECT links.* FROM links JOIN link_resources r ON r.link_id=links.id WHERE r.deployment_id=? AND r.course_id=? AND r.resource_link_id=?').bind(reg.id,course,resource).first<ActivityLink>();
+  if(!link)return error(403,'Resource link has no authorized destination');
+  if(bound && bound.link_id!==link.id)return error(403,'Conflicting resource binding');
+  if(!bound){
+    await env.DB.prepare('INSERT OR IGNORE INTO link_resources(deployment_id,course_id,resource_link_id,link_id) VALUES(?,?,?,?)').bind(reg.id,course,resource,link.id).run();
+    // Two simultaneous first launches must never authorize conflicting link IDs.
+    const canonical=await env.DB.prepare('SELECT link_id FROM link_resources WHERE deployment_id=? AND course_id=? AND resource_link_id=?').bind(reg.id,course,resource).first<{link_id:string}>();
+    if(canonical?.link_id!==link.id)return error(403,'Conflicting resource binding');
+  }
+  if(!allowedDestination(link.destination,env.DESTINATION_ALLOWLIST||'',isLocalDevelopment(env)))return error(403,'Destination domain is not approved');
+  if(!isLocalDevelopment(env) && new URL(link.destination).protocol!=='https:')return error(403,'HTTP destinations disabled');
+  const version=String(link.key_version||'v1');const secret=keyForVersion(env,version);
+  const base=[reg.institution,reg.issuer,reg.client_id,reg.deployment_id];
+  const courseCode=await pseudonym(secret,'C',version,...base,course);
+  const userParts=link.user_scope==='global'?[user]:link.user_scope==='activity'?[course,link.id,user]:[course,user];
+  const userCode=await pseudonym(secret,'U',version,...base,link.user_scope,...userParts);
+  if(link.forward_section || link.section_required)await refreshCanvasMembership(env,reg,course,user);
+  const membership=await env.DB.prepare("SELECT section_id FROM section_memberships WHERE deployment_id=? AND course_id=? AND user_id=? ORDER BY CASE source WHEN 'instructor' THEN 0 ELSE 1 END, section_id LIMIT 1").bind(reg.id,course,user).first<{section_id:string}>();
+  const sectionCode=membership?await pseudonym(secret,'S',version,...base,membership.section_id):null;
+  if(link.section_required && !sectionCode)return error(409,'Section membership unresolved');
+  // Resolved sections remain in protected launch records even when forwarding is off.
+  const eventId=randomId(),at=new Date().toISOString(),origin=new URL(link.destination).origin;
+  let liveSessionId:string|undefined;
+  if(link.live_code_required){
+    const active=await getOpenLiveSession(env.DB,reg.id,course,link.id);
+    if(active){
+      // Students previously admitted to this session can reenter without
+      // retyping the code; new students must enter the displayed code.
+      if(await admittedToSession(env.DB,active.id,user)){
+        liveSessionId=active.id;
+      }else{
+        return liveCodePrompt(env,reg.id,course,link,user,userCode,resource,active);
+      }
+    }else{
+      const latest=await getLatestLiveSession(env.DB,reg.id,course,link.id);
+      // Never silently redirect someone into an older closed class cohort
+      // after the instructor has ended the latest session.
+      if(!latest)return error(409,'This activity needs a live class session, but your instructor has not started one yet. Try again after the session begins.');
+      if(!latest.allow_admitted_resume || !await admittedToSession(env.DB,latest.id,user)){
+        return error(409,'The latest class session is closed and cannot accept this launch. Ask your instructor whether a new session will be opened.');
+      }
+      liveSessionId=latest.id;
+    }
+  }
+  const generationMode=isGenerationMode(link.generation_mode)?link.generation_mode:'new_each_time';
+  const existingGeneration=generationMode==='new_each_time'?null:await env.DB.prepare(
+    'SELECT generation_id FROM link_generations WHERE deployment_id=? AND course_id=? AND link_id=? AND resource_link_id=? AND user_id=? AND generation_id LIKE ? LIMIT 1'
+  ).bind(reg.id,course,link.id,resource,user,'stable-%').first<{generation_id:string}>();
+  const generationId=existingGeneration?.generation_id || (generationMode==='new_each_time'?'gen-':'stable-')+randomId();
+  const launchDetails = {
+    deploymentId: reg.id,
+    institution: reg.institution,
+    courseId: course,
+    canvasUserId: user,
+    fullName: typeof claims.name==='string'?claims.name:null,
+    email: typeof claims.email==='string'?claims.email:null,
+    linkId: link.id,
+    userScope: String(link.user_scope),
+    keyVersion: version,
+    courseCode,
+    userCode,
+    sectionCode,
+    resourceLinkId: resource,
+    destinationOrigin: origin,
+    tokenFingerprint: await fingerprint(token),
+    launchId: eventId,
+    generationId,
+    generationMode,
+    liveSessionId: liveSessionId||null,
+    occurredAt: at
+  };
+
+  let recorded;
+  try {
+    recorded=await recordVerifiedLaunch(env.DB,launchDetails);
+  }catch {
+    return error(503,'Launch could not be logged; destination not opened');
+  }
+  if(recorded.status==='already_used'){
+    return error(409,'You have already used your one allowed launch for this Canvas activity. This link is configured for one successful visit per student; contact your instructor if you need another attempt.');
+  }
+  if(recorded.status==='duplicate_launch'){
+    return error(409,'This launch has already been processed. Launch again from Canvas.');
+  }
+
+  const target=buildDestination(link.destination,{
+    user:link.forward_user?userCode:undefined,
+    course:link.forward_course?courseCode:undefined,
+    section:link.forward_section?sectionCode||undefined:undefined,
+    link:link.forward_link?link.id:undefined,
+    launch:link.forward_launch?eventId:undefined,
+    generation:recorded.generationId,
+    live_session:liveSessionId
+  });
+  return response('',303,'text/plain',{'Location':target});
+}
+async function handleDeepLink(req:Request,env:Env,claims:Launch,reg:Registration):Promise<Response>{
+  if(!instructor(claims))return error(403,'Instructor role required');
+  const course=contextId(claims),user=String(claims.sub),settings=claims[deepClaim];
+  if(!settings || typeof settings.deep_link_return_url!=='string')return error(400,'Missing deep linking settings');
+  try{validatedDeepLinkReturn(settings.deep_link_return_url,reg,env);}catch{return error(403,'Platform Deep Linking return URL is not registered');}
+  const now=new Date().toISOString();
+  await env.DB.prepare('INSERT INTO instructors(deployment_id,course_id,user_id,last_verified_at) VALUES(?,?,?,?) ON CONFLICT(deployment_id,course_id,user_id) DO UPDATE SET last_verified_at=excluded.last_verified_at').bind(reg.id,course,user,now).run();
+  const cookie=await sessionCookie(env,user,course,reg.id);
+  const returnData=typeof settings.data==='string'?settings.data:'';
+  const challenge=urlToken(32);
+  await env.DB.prepare('INSERT INTO deep_link_contexts(challenge,deployment_id,course_id,user_id,return_url,return_data,expires_at) VALUES(?,?,?,?,?,?,?)')
+    .bind(challenge,reg.id,course,user,settings.deep_link_return_url,returnData,Math.floor(Date.now()/1000)+600).run();
+  const url=new URL(req.url);url.pathname='/instructor/create';
+  url.search='';url.searchParams.set('course',course);url.searchParams.set('deployment',reg.id);
+  url.searchParams.set('return',settings.deep_link_return_url);
+  url.searchParams.set('data',returnData);
+  url.searchParams.set('deep_challenge',challenge);
+  const resume=await makeInstructorTicket(env,user,course,reg.id,url.pathname+url.search);
+  return response(html('Configure a Canvas link',`<p>Open the Canvas link builder in a new tab to avoid third-party cookie restrictions.</p><a href="${escapeHtml(resume)}" target="_blank" rel="noopener">Create link</a>`),200,'text/html; charset=utf-8',{'Set-Cookie':cookie});
+}
+async function launch(req:Request,env:Env):Promise<Response>{
+  let parsed;
+  try{parsed=await verifyLaunch(req,env);}catch(e){return error(403,`LTI authentication failed: ${e instanceof Error?e.message:'invalid token'}`);}
+  const {claims,registration:reg,token}=parsed;
+  try {
+    if(claims[messageClaim]==='LtiDeepLinkingRequest')return await handleDeepLink(req,env,claims,reg);
+    if(instructor(claims)){
+      const course=contextId(claims),user=String(claims.sub),at=new Date().toISOString();
+      await env.DB.prepare('INSERT INTO instructors(deployment_id,course_id,user_id,last_verified_at) VALUES(?,?,?,?) ON CONFLICT(deployment_id,course_id,user_id) DO UPDATE SET last_verified_at=excluded.last_verified_at').bind(reg.id,course,user,at).run();
+    }
+    if(claims[messageClaim]==='LtiResourceLinkRequest'){
+      const resource=resourceId(claims),course=contextId(claims);
+      const binding=await env.DB.prepare('SELECT link_id FROM link_resources WHERE deployment_id=? AND course_id=? AND resource_link_id=?')
+        .bind(reg.id,course,resource).first();
+      if(getLinkId(claims)||binding)return await handleResource(env,claims,reg,token);
+    }
+    if(!instructor(claims))return error(403,'No configured student resource link');
+    const course=contextId(claims);const cookie=await sessionCookie(env,String(claims.sub),course,reg.id);
+    const nextPath=`/instructor?course=${encodeURIComponent(course)}&deployment=${encodeURIComponent(reg.id)}`;
+    const resume=await makeInstructorTicket(env,String(claims.sub),course,reg.id,nextPath);
+    return response(html('Instructor dashboard',`<p>Open the dashboard in a new tab to avoid Canvas iframe cookie restrictions.</p><a href="${escapeHtml(resume)}" target="_blank" rel="noopener">Open course dashboard</a>`),200,'text/html; charset=utf-8',{'Set-Cookie':cookie});
+  }catch(e){return error(500,e instanceof Error?e.message:'Unexpected launch error');}
+}
+async function dashboard(req:Request,env:Env):Promise<Response>{
+  const url=new URL(req.url),course=url.searchParams.get('course')||'',deploy=url.searchParams.get('deployment')||'';
+  const session=await authorize(req,env,course,deploy);if(!session)return error(403,'Verified instructor session required');
+  const filterLink=url.searchParams.get('link')||'',filterUser=url.searchParams.get('user')||'',since=url.searchParams.get('since')||'',until=url.searchParams.get('until')||'';
+  const page=Math.max(1,Math.min(100000,Number(url.searchParams.get('page')||1)||1));
+  const where=['l.deployment_id=?','l.course_id=?'];const values:unknown[]=[deploy,course];
+  if(filterLink){where.push('l.link_id=?');values.push(filterLink);}
+  if(filterUser){where.push('l.user_code=?');values.push(filterUser);}
+  if(since){where.push('l.event_time>=?');values.push(since);}
+  if(until){where.push('l.event_time<=?');values.push(until);}
+  const clause=where.join(' AND ');
+  const counts=await env.DB.prepare(`SELECT COUNT(*) AS total,COUNT(DISTINCT user_code) AS students,COUNT(DISTINCT link_id) AS links,COUNT(DISTINCT generation_id) AS generations,MIN(event_time) AS first_launch,MAX(event_time) AS last_launch, SUM(CASE WHEN EXISTS (SELECT 1 FROM arrival_events ae WHERE ae.launch_id=l.id AND ae.event_type='opened') THEN 1 ELSE 0 END) AS confirmed_arrivals FROM launches l WHERE ${clause}`).bind(...values).first<Record<string,unknown>>();
+  const rows=await env.DB.prepare(`SELECT l.id,l.event_time,l.user_code,l.link_id,l.generation_id,l.live_session_id,links.title,l.section_code,l.redirect_status,(SELECT MIN(ae.received_at) FROM arrival_events ae WHERE ae.launch_id=l.id AND ae.event_type='opened') AS destination_opened_at FROM launches l JOIN links ON links.id=l.link_id WHERE ${clause} ORDER BY l.event_time DESC LIMIT 100 OFFSET ?`).bind(...values,(page-1)*100).all<Record<string,unknown>>();
+  // Click attempts include refused repeat visits; successful launches do not.
+  // Apply the same activity, student and time filters to both histories.
+  const attemptWhere=where.map(condition=>condition.replace(/\bl\./g,'a.')).join(' AND ');
+  const attemptCounts=await env.DB.prepare(`SELECT COUNT(*) AS total,
+    SUM(CASE WHEN a.outcome='blocked_single_use' THEN 1 ELSE 0 END) AS blocked
+    FROM launch_attempts a WHERE ${attemptWhere}`).bind(...values).first<{total:number;blocked:number}>();
+  const attemptRows=await env.DB.prepare(`SELECT a.attempted_at,a.user_code,a.outcome,a.generation_id,a.live_session_id,
+    links.title FROM launch_attempts a JOIN links ON links.id=a.link_id
+    WHERE ${attemptWhere} ORDER BY a.attempted_at DESC LIMIT 100 OFFSET ?`)
+    .bind(...values,(page-1)*100).all<{attempted_at:string;user_code:string;outcome:string;generation_id:string|null;live_session_id:string|null;title:string}>();
+  const links=await env.DB.prepare('SELECT id,title FROM links WHERE deployment_id=? AND course_id=? ORDER BY created_at DESC').bind(deploy,course).all<{id:string;title:string}>();
+  const byDay=await env.DB.prepare('SELECT substr(l.event_time,1,10) AS day,COUNT(*) AS total FROM launches l WHERE '+clause+' GROUP BY substr(l.event_time,1,10) ORDER BY day DESC LIMIT 30').bind(...values).all<{day:string;total:number}>();
+  const byActivity=await env.DB.prepare('SELECT l.link_id,links.title,COUNT(*) AS total,COUNT(DISTINCT l.user_code) AS students,COUNT(DISTINCT l.generation_id) AS generations FROM launches l JOIN links ON links.id=l.link_id WHERE '+clause+' GROUP BY l.link_id,links.title ORDER BY total DESC,links.title LIMIT 100').bind(...values).all<{link_id:string;title:string;total:number;students:number;generations:number}>();
+  const byStudent=await env.DB.prepare('SELECT l.user_code,COUNT(*) AS total,COUNT(DISTINCT l.link_id) AS activities,COUNT(DISTINCT l.generation_id) AS generations,MIN(l.event_time) AS first_launch,MAX(l.event_time) AS last_launch FROM launches l WHERE '+clause+' GROUP BY l.user_code ORDER BY total DESC,l.user_code LIMIT 100').bind(...values).all<{user_code:string;total:number;activities:number;generations:number;first_launch:string;last_launch:string}>();
+
+  const base=`course=${encodeURIComponent(course)}&deployment=${encodeURIComponent(deploy)}`;
+  const linkOptions=links.results.map(l=>`<option value="${escapeHtml(l.id)}" ${filterLink===l.id?'selected':''}>${escapeHtml(l.title)}</option>`).join('');
+  const tbody=rows.results.map(r=>`<tr><td>${timeCell(r.event_time)}</td><td>${escapeHtml(r.title)}</td><td>${escapeHtml(r.user_code)}</td><td>${escapeHtml(r.generation_id||'legacy')}</td><td>${escapeHtml(r.live_session_id||'—')}</td><td>${escapeHtml(r.section_code||'unresolved')}</td><td>${escapeHtml(r.redirect_status)}</td><td>${r.destination_opened_at?timeCell(r.destination_opened_at):'Not confirmed'}</td></tr>`).join('');
+  const attemptHistory=attemptRows.results.map(a=>
+    `<tr><td>${timeCell(a.attempted_at)}</td><td>${escapeHtml(a.title)}</td>
+    <td>${escapeHtml(a.user_code)}</td><td>${escapeHtml(a.outcome)}</td>
+    <td>${escapeHtml(a.generation_id||'—')}</td><td>${escapeHtml(a.live_session_id||'—')}</td></tr>`).join('');
+  const summaryByDay=byDay.results.map(r=>'<tr><td>'+escapeHtml(r.day)+'</td><td>'+escapeHtml(r.total)+'</td></tr>').join('');
+  const summaryByActivity=byActivity.results.map(r=>'<tr><td><a href="/instructor?'+base+'&link='+encodeURIComponent(r.link_id)+'">'+escapeHtml(r.title)+'</a></td><td>'+escapeHtml(r.total)+'</td><td>'+escapeHtml(r.students)+'</td><td>'+escapeHtml(r.generations)+'</td></tr>').join('');
+  const summaryByStudent=byStudent.results.map(r=>'<tr><td><a href="/instructor?'+base+'&user='+encodeURIComponent(r.user_code)+'">'+escapeHtml(r.user_code)+'</a></td><td>'+escapeHtml(r.total)+'</td><td>'+escapeHtml(r.activities)+'</td><td>'+escapeHtml(r.generations)+'</td><td>'+timeCell(r.last_launch)+'</td></tr>').join('');
+  const tables='<section><h2>Launches by day (UTC)</h2><table><tr><th>Day</th><th>Launches</th></tr>'+summaryByDay+'</table></section>'+
+    '<section><h2>Activity summary</h2><p>Each launch is a successful redirect issued by the bridge. A generation represents an activity attempt; depending on the reuse policy, several launches can share one generation.</p><table><tr><th>Activity</th><th>Launches</th><th>Unique students</th><th>Generations</th></tr>'+summaryByActivity+'</table></section>'+
+    '<section><h2>Student summary</h2><p>Student codes are pseudonyms, not Canvas user IDs. The scope selected when the link was created determines whether codes are shared across activities.</p><table><tr><th>Pseudonymous user</th><th>Launches</th><th>Activities</th><th>Generations</th><th>Last launch (UTC)</th></tr>'+summaryByStudent+'</table><small>Top 100 students by launch count; filter the student code to view the complete history.</small></section>';
+
+  const filter=`<form method="get"><input type="hidden" name="course" value="${escapeHtml(course)}"><input type="hidden" name="deployment" value="${escapeHtml(deploy)}"><label>Activity <select name="link"><option value="">All</option>${linkOptions}</select></label><label>Student code <input name="user" value="${escapeHtml(filterUser)}"></label><label>From UTC <input name="since" placeholder="2026-01-01T00:00:00Z" value="${escapeHtml(since)}"></label><label>Until UTC <input name="until" placeholder="2026-12-31T23:59:59Z" value="${escapeHtml(until)}"></label><button>Filter</button></form>`;
+  const exportFilter=(filterLink?'&link='+encodeURIComponent(filterLink):'')+(filterUser?'&user='+encodeURIComponent(filterUser):'')+(since?'&since='+encodeURIComponent(since):'')+(until?'&until='+encodeURIComponent(until):'');
+  const exports=`<p><a href="/instructor/export?${base}&type=attempts${exportFilter}">Export Canvas click attempts (CSV)</a> · <a href="/instructor/export?${base}&type=launches${exportFilter}">Export successful redirects (CSV)</a> · <a href="/instructor/export?${base}&type=identities">Export student identity mapping (CSV — sensitive records)</a></p>`;
+  const next=new URL(url);next.searchParams.set('page',String(page+1));
+  return response(html('LTI Link Bridge · Course dashboard',`<p>This dashboard reports launches of external activities that students accessed through verified Canvas links. Use Create link to configure activities; Live sessions to manage class codes; Manage sections for manually assigned section IDs; and Arrival callbacks only if the external activity has a cooperating server.</p><nav><a href="/instructor/create?${base}">Create activity link</a> <a href="/instructor/live?${base}">Live class sessions</a> <a href="/instructor/sections?${base}">Manage student sections</a> <a href="/instructor/arrival?${base}">Destination arrival reporting</a></nav><section><b>${attemptCounts?.total||0}</b> verified click attempts · <b>${attemptCounts?.blocked||0}</b> blocked repeat attempts · <b>${counts?.total||0}</b> launches · <b>${counts?.confirmed_arrivals||0}</b> reported arrivals · <b>${counts?.students||0}</b> students · <b>${counts?.links||0}</b> activities · <b>${counts?.generations||0}</b> generations<br>First ${timeCell(counts?.first_launch)} · Last ${timeCell(counts?.last_launch)}</section>${filter}${exports}${tables}<h2>Canvas click attempts received by this bridge</h2><p>Includes authenticated Canvas clicks that reached this bridge, even repeat clicks blocked by the one-visit rule. Canvas may prevent a click from reaching this tool, and visits directly to an external website are not counted.</p><table><tr><th>Timestamp (UTC)</th><th>Activity</th><th>Student code</th><th>Outcome</th><th>Generation</th><th>Live session</th></tr>${attemptHistory}</table><h2>Successful bridge redirects to activities</h2><p data-local-timezone>Times are converted to your browser’s local time zone when available; otherwise UTC is displayed. CSV exports always use UTC. A successful launch means the bridge issued a redirect, not necessarily that the destination opened.</p><table><tr><th>Timestamp (UTC)</th><th>Activity</th><th>Student code</th><th>Generation</th><th>Live session</th><th>Section</th><th>Redirect</th><th>Destination opened (UTC)</th></tr>${tbody}</table><p>Page ${page} · <a href="${escapeHtml(next.pathname+next.search)}">Next page</a></p><script defer src="/static/dashboard.js"></script>`));
+}
+// Export every row using stable keyset pagination, rather than silently
+// truncating education records at an arbitrary LIMIT.
+async function exportCsv(req:Request,env:Env):Promise<Response>{
+  const url=new URL(req.url),course=url.searchParams.get('course')||'',deploy=url.searchParams.get('deployment')||'';
+  const session=await authorize(req,env,course,deploy);
+  if(!session)return error(403,'Instructor access required');
+  const exportType=url.searchParams.get('type')||'launches';
+  if(!['launches','identities','attempts'].includes(exportType))return error(400,'Unsupported CSV export');
+  const identities=exportType==='identities';
+  const attempts=exportType==='attempts';
+  const link=url.searchParams.get('link')||'',user=url.searchParams.get('user')||'';
+  const since=url.searchParams.get('since')||'',until=url.searchParams.get('until')||'';
+  const columns=attempts
+    ? ['attempt_id','attempted_at','deployment_id','course_id','link_id','resource_link_id','user_code','outcome','launch_id','generation_id','live_session_id']
+    : identities
+    ? ['user_id','full_name','email','user_code','scope','link_id','key_version','section_ids','first_seen','last_seen']
+    : ['id','event_time','institution','deployment_id','course_id','course_code','user_code','section_code','link_id','destination_origin','resource_link_id','status','redirect_status','error_code','key_version','generation_id','live_session_id','destination_opened_at'];
+  if(identities){
+    const auditDetails=JSON.stringify({scope:'identity_mapping',link:link||null,user:user||null});
+    await env.DB.prepare('INSERT INTO audit_events(id,time,deployment_id,course_id,actor_id,action,details) VALUES(?,?,?,?,?,?,?)')
+      .bind(randomId(),new Date().toISOString(),deploy,course,session.user,'identity_export',auditDetails).run();
+  }
+  const encoder=new TextEncoder();
+  let lastTime='',lastId='',lastUser='',lastCode='',lastScope='',lastLink='',lastVersion='',finished=false;
+  const stream=new ReadableStream<Uint8Array>({
+    start(controller){controller.enqueue(encoder.encode(columns.join(',')+'\r\n'));},
+    async pull(controller){
+      if(finished){controller.close();return;}
+      try {
+        let query:string;
+        const values:unknown[]=[deploy,course];
+        if(attempts){
+          const where=['deployment_id=?','course_id=?'];
+          if(user){where.push('user_code=?');values.push(user);}
+          if(link){where.push('link_id=?');values.push(link);}
+          if(since){where.push('attempted_at>=?');values.push(since);}
+          if(until){where.push('attempted_at<=?');values.push(until);}
+          if(lastTime){where.push('(attempted_at>? OR (attempted_at=? AND attempt_id>?))');values.push(lastTime,lastTime,lastId);}
+          query='SELECT '+columns.join(',')+' FROM launch_attempts WHERE '+where.join(' AND ')+' ORDER BY attempted_at,attempt_id LIMIT 400';
+        }else if(identities){
+          const where=['i.deployment_id=?','i.course_id=?'];
+          if(user){where.push('c.user_code=?');values.push(user);}
+          if(link){where.push('c.link_id=?');values.push(link);}
+          if(lastUser){where.push('(i.user_id,c.user_code,c.scope,c.link_id,c.key_version)>(?,?,?,?,?)');values.push(lastUser,lastCode,lastScope,lastLink,lastVersion);}
+          query='SELECT i.user_id,i.full_name,i.email,c.user_code,c.scope,c.link_id,c.key_version,'+
+            '(SELECT group_concat(m.section_id, \';\') FROM section_memberships m WHERE m.deployment_id=i.deployment_id AND m.course_id=i.course_id AND m.user_id=i.user_id) AS section_ids,'+
+            'i.first_seen,i.last_seen FROM identities i JOIN identity_codes c ON c.deployment_id=i.deployment_id AND c.course_id=i.course_id AND c.user_id=i.user_id '+
+            'WHERE '+where.join(' AND ')+' ORDER BY i.user_id,c.user_code,c.scope,c.link_id,c.key_version LIMIT 400';
+        }else{
+          const where=['deployment_id=?','course_id=?'];
+          if(user){where.push('user_code=?');values.push(user);}
+          if(link){where.push('link_id=?');values.push(link);}
+          if(since){where.push('event_time>=?');values.push(since);}
+          if(until){where.push('event_time<=?');values.push(until);}
+          if(lastTime){where.push('(event_time>? OR (event_time=? AND id>?))');values.push(lastTime,lastTime,lastId);}
+          query='SELECT '+columns.map(c=>c==='destination_opened_at'?"(SELECT MIN(ae.received_at) FROM arrival_events ae WHERE ae.launch_id=launches.id AND ae.event_type='opened') AS destination_opened_at":c).join(',')+' FROM launches WHERE '+where.join(' AND ')+' ORDER BY event_time,id LIMIT 400';
+        }
+        const rows=(await env.DB.prepare(query).bind(...values).all<Record<string,unknown>>()).results;
+        if(rows.length===0){finished=true;controller.close();return;}
+        controller.enqueue(encoder.encode(rows.map(r=>columns.map(c=>csvCell(r[c])).join(',')).join('\r\n')+'\r\n'));
+        if(identities){
+          const last=rows[rows.length-1];lastUser=String(last.user_id);lastCode=String(last.user_code);lastScope=String(last.scope);lastLink=String(last.link_id);lastVersion=String(last.key_version);
+        }else{
+          const last=rows[rows.length-1];lastTime=String(attempts?last.attempted_at:last.event_time);lastId=String(attempts?last.attempt_id:last.id);
+        }
+        if(rows.length<400){finished=true;controller.close();}
+      }catch(e){controller.error(e);}
+    }
+  });
+  return new Response(stream,{status:200,headers:{...securityHeaders,'Content-Type':'text/csv; charset=utf-8',
+    'Content-Disposition':'attachment; filename="bridge-'+exportType+'.csv"'}});
+}
+function csvCell(value:unknown):string{
+  const raw=String(value??'');
+  const neutral=/^\s*[=+\-@]/.test(raw)?"'"+raw:raw;
+  return '"'+neutral.replace(/"/g,'""')+'"';
+}
+// Instructor-managed section membership fallback. A user must first have a
+// cryptographically verified LTI launch before the instructor can map them.
+async function manageSections(req:Request,env:Env):Promise<Response>{
+  const url=new URL(req.url);
+  const fields=req.method==='POST'?await parseForm(req):Object.fromEntries(url.searchParams);
+  const course=fields.course||'',deploy=fields.deployment||'';
+  const session=await authorize(req,env,course,deploy);
+  if(!session)return error(403,'Verified instructor access required');
+  const csrf=await hmac(env.SESSION_SECRET,'sections',deploy,course,session.user);
+  if(req.method==='POST'){
+    const origin=req.headers.get('origin');
+    if(origin&&origin!==url.origin)return error(403,'Cross-origin section update refused');
+    if(fields.csrf!==csrf)return error(403,'Invalid section form token');
+    const user=(fields.user_id||'').trim(),section=(fields.section_id||'').trim();
+    if(!/^[A-Za-z0-9_-]{1,150}$/.test(user)||!/^[A-Za-z0-9_-]{1,150}$/.test(section))
+      return error(400,'Invalid user or section identifier');
+    const found=await env.DB.prepare('SELECT user_id FROM identities WHERE deployment_id=? AND course_id=? AND user_id=?')
+      .bind(deploy,course,user).first();
+    if(!found)return error(400,'Student must first launch through verified LTI before a section can be assigned');
+    if(fields.action==='remove'){
+      await env.DB.prepare("DELETE FROM section_memberships WHERE deployment_id=? AND course_id=? AND user_id=? AND section_id=? AND source='instructor'")
+        .bind(deploy,course,user,section).run();
+    }else if(fields.action==='add'){
+      await env.DB.prepare("INSERT OR IGNORE INTO section_memberships(deployment_id,course_id,user_id,section_id,source) VALUES(?,?,?,?,'instructor')")
+        .bind(deploy,course,user,section).run();
+    }else return error(400,'Unknown section operation');
+    await env.DB.prepare('INSERT INTO audit_events(id,time,deployment_id,course_id,actor_id,action,details) VALUES(?,?,?,?,?,?,?)')
+      .bind(randomId(),new Date().toISOString(),deploy,course,session.user,'section_'+fields.action,JSON.stringify({user,section})).run();
+    return response('',303,'text/plain',{'Location':'/instructor/sections?course='+encodeURIComponent(course)+'&deployment='+encodeURIComponent(deploy)});
+  }
+  const all=await env.DB.prepare(
+    "SELECT i.user_id,i.full_name,i.email, "+
+    "(SELECT group_concat(m.section_id || ' [' || m.source || ']', '; ') FROM section_memberships m "+
+    "WHERE m.deployment_id=i.deployment_id AND m.course_id=i.course_id AND m.user_id=i.user_id) AS section_ids "+
+    "FROM identities i WHERE i.deployment_id=? AND i.course_id=? ORDER BY i.user_id LIMIT 500"
+  ).bind(deploy,course).all<Record<string,unknown>>();
+  const rows=all.results.map(row=>'<tr><td>'+escapeHtml(row.user_id)+'</td><td>'+escapeHtml(row.full_name||'not released')+'</td><td>'+escapeHtml(row.section_ids||'unresolved')+'</td></tr>').join('');
+  const configured=await env.DB.prepare('SELECT canvas_api_origin FROM deployments WHERE id=?').bind(deploy).first<{canvas_api_origin:string|null}>();
+  const status=configured?.canvas_api_origin?'Canvas API origin configured (token status not displayed)':'Canvas API not configured; instructor mappings only';
+  const base='<input type="hidden" name="course" value="'+escapeHtml(course)+'"><input type="hidden" name="deployment" value="'+escapeHtml(deploy)+'"><input type="hidden" name="csrf" value="'+csrf+'">';
+  const form='<form method="post">'+base+
+    '<label>Verified Canvas user ID <input name="user_id" required maxlength="150"></label>'+
+    '<label>Canvas section ID (instructor supplied) <input name="section_id" required maxlength="150"></label>'+
+    '<button name="action" value="add">Add membership</button> <button name="action" value="remove">Remove instructor mapping</button></form>';
+  return response(html('Instructor section mappings',
+    '<p><a href="/instructor?course='+encodeURIComponent(course)+'&deployment='+encodeURIComponent(deploy)+'">Back to dashboard</a></p>'+
+    '<p>'+escapeHtml(status)+'</p><p>A student must first open an activity through Canvas so this bridge can verify their identity. You can then add or remove an instructor-managed section mapping. Multiple section memberships are supported; manual mappings have not been verified against the Canvas API. An instructor-entered section takes precedence; otherwise the first lexicographically sorted Canvas section is used. Canvas API memberships are refreshed during section-enabled launches when the institution has configured an API token; on API failure, existing mappings remain available.</p>'+
+    form+'<h2>Observed students and sections</h2><table><tr><th>Canvas user ID</th><th>Name</th><th>Section IDs</th></tr>'+rows+'</table>'+
+    '<p>Showing up to 500 observed students. This interface never exposes mappings to students or destination websites.</p>'));
+}
+// Optional server-to-server destination arrival reporting. The random 256-bit
+// bearer credential is shown only once to a verified instructor. Never send it
+// to browsers or append it to launch URLs.
+const arrivalTypes=new Set(['opened','started','submitted','finished']);
+async function receiveArrival(req:Request,env:Env):Promise<Response>{
+  const auth=req.headers.get('Authorization')||'';
+  if(!/^Bearer [A-Za-z0-9_-]{40,128}$/.test(auth))return error(401,'Destination credential required');
+  const length=Number(req.headers.get('Content-Length')||0);
+  if(length>4096)return error(413,'Arrival event too large');
+  let payload:Record<string,unknown>;
+  try {
+    const raw=await req.text();if(raw.length>4096)return error(413,'Arrival event too large');
+    payload=JSON.parse(raw);
+    if(!payload||Array.isArray(payload)||typeof payload!=='object')throw new Error('Invalid payload');
+  }catch{return error(400,'Invalid arrival event');}
+  const link=payload.link,launch=payload.launch,event=payload.event,nonce=payload.nonce,observed=payload.observed_at;
+  if(typeof link!=='string'||!/^[-a-zA-Z0-9]{1,80}$/.test(link)||
+     typeof launch!=='string'||!/^[0-9a-f-]{36}$/i.test(launch)||
+     typeof event!=='string'||!arrivalTypes.has(event)||
+     typeof nonce!=='string'||!/^[A-Za-z0-9_-]{22,128}$/.test(nonce)||
+     typeof observed!=='string')return error(400,'Invalid arrival fields');
+  const observedTime=Date.parse(observed);
+  if(!Number.isFinite(observedTime)||Math.abs(Date.now()-observedTime)>300000)return error(400,'Arrival timestamp outside accepted window');
+  const token=auth.slice(7);
+  const secretHash=await fingerprint(token);
+  const key=await env.DB.prepare('SELECT link_id FROM arrival_credentials WHERE link_id=? AND token_hash=?')
+    .bind(link,secretHash).first();
+  if(!key)return error(401,'Invalid destination credential');
+  const linked=await env.DB.prepare('SELECT id,event_time FROM launches WHERE id=? AND link_id=?')
+    .bind(launch,link).first<{id:string;event_time:string}>();
+  if(!linked || observedTime<Date.parse(linked.event_time)-300000 ||
+     observedTime>Date.parse(linked.event_time)+48*60*60*1000)return error(403,'Launch is not eligible for arrival confirmation');
+  const now=new Date().toISOString();
+  try {
+    const result=await env.DB.prepare('INSERT INTO arrival_events(id,launch_id,link_id,event_type,observed_at,received_at,nonce) VALUES(?,?,?,?,?,?,?)')
+      .bind(randomId(),launch,link,event,observed,now,nonce).run();
+    if(!result.success)return error(503,'Arrival event could not be recorded');
+  }catch(e){
+    if(e instanceof Error && /UNIQUE|constraint/i.test(e.message))return error(409,'Repeated destination event');
+    return error(503,'Arrival event could not be recorded');
+  }
+  return response(JSON.stringify({recorded:true}),201,'application/json');
+}
+async function manageArrivalKeys(req:Request,env:Env):Promise<Response>{
+  const url=new URL(req.url),fields=req.method==='POST'?await parseForm(req):Object.fromEntries(url.searchParams);
+  const course=fields.course||'',deploy=fields.deployment||'';
+  const session=await authorize(req,env,course,deploy);
+  if(!session)return error(403,'Verified instructor access required');
+  const csrf=await hmac(env.SESSION_SECRET,'arrival-admin',deploy,course,session.user);
+  if(req.method==='POST'){
+    const origin=req.headers.get('Origin');
+    if(origin&&origin!==url.origin)return error(403,'Cross-origin key operation refused');
+    if(fields.csrf!==csrf||fields.action!=='rotate')return error(403,'Invalid credential management request');
+    const link=await env.DB.prepare('SELECT id,title FROM links WHERE id=? AND course_id=? AND deployment_id=?')
+      .bind(fields.link_id||'',course,deploy).first<{id:string;title:string}>();
+    if(!link)return error(404,'Link does not belong to this course');
+    const key=urlToken(32),hashed=await fingerprint(key),at=new Date().toISOString();
+    await env.DB.batch([
+      env.DB.prepare('INSERT INTO arrival_credentials(link_id,token_hash,created_at,updated_at,issued_by) VALUES(?,?,?,?,?) ON CONFLICT(link_id) DO UPDATE SET token_hash=excluded.token_hash,updated_at=excluded.updated_at,issued_by=excluded.issued_by')
+        .bind(link.id,hashed,at,at,session.user),
+      env.DB.prepare('INSERT INTO audit_events(id,time,deployment_id,course_id,actor_id,action,details) VALUES(?,?,?,?,?,?,?)')
+        .bind(randomId(),at,deploy,course,session.user,'destination_key_rotation',link.id)
+    ]);
+    return response(html('Destination callback credential',
+      '<p>This credential is shown <strong>only once</strong>. Save it as a secret on the destination server. Never place it in browser JavaScript, Canvas, a URL, or your GitHub repository.</p>'+
+      '<p>Activity: '+escapeHtml(link.title)+'</p><p>Link ID: <code>'+escapeHtml(link.id)+'</code></p>'+
+      '<p>Bearer token: <code id="callback-token">'+escapeHtml(key)+'</code></p>'+
+      '<p>Send an authenticated HTTPS POST to <code>/api/arrival</code> with JSON fields <code>link</code>, <code>launch</code>, <code>event</code>, <code>nonce</code> and <code>observed_at</code>. Include <code>Authorization: Bearer &lt;token&gt;</code>.</p>'+
+      '<p><a href="/instructor/arrival?course='+encodeURIComponent(course)+'&deployment='+encodeURIComponent(deploy)+'">Back to callback settings</a></p>'));
+  }
+  const rows=await env.DB.prepare('SELECT l.id,l.title,c.updated_at FROM links l LEFT JOIN arrival_credentials c ON c.link_id=l.id WHERE l.course_id=? AND l.deployment_id=? ORDER BY l.title')
+    .bind(course,deploy).all<{id:string;title:string;updated_at:string|null}>();
+  const options=rows.results.map(r=>'<option value="'+escapeHtml(r.id)+'">'+escapeHtml(r.title)+'</option>').join('');
+  const tableRows=rows.results.map(r=>'<tr><td>'+escapeHtml(r.title)+'</td><td>'+escapeHtml(r.updated_at||'Not configured')+'</td></tr>').join('');
+  return response(html('Destination arrival callbacks',
+    '<p><a href="/instructor?course='+encodeURIComponent(course)+'&deployment='+encodeURIComponent(deploy)+'">Dashboard</a></p>'+
+    '<p>Optional: a cooperating destination server can report that it received a student visit or activity event. Without this, the bridge only knows it issued a redirect, not that the destination opened. Rotate the secret if a destination server is compromised; previous credentials become invalid.</p>'+
+    '<form method="post"><input type="hidden" name="course" value="'+escapeHtml(course)+'">'+
+    '<input type="hidden" name="deployment" value="'+escapeHtml(deploy)+'">'+
+    '<input type="hidden" name="csrf" value="'+csrf+'">'+
+    '<label>Activity <select name="link_id">'+options+'</select></label>'+
+    '<button name="action" value="rotate">Generate / rotate callback credential</button></form>'+
+    '<table><tr><th>Activity</th><th>Last credential rotation (UTC)</th></tr>'+tableRows+'</table>'));
+}
+async function createLink(req:Request,env:Env):Promise<Response>{
+  const url=new URL(req.url),form=req.method==='POST'?await parseForm(req):Object.fromEntries(url.searchParams);
+  const course=form.course||'',deploy=form.deployment||'';
+  const session=await authorize(req,env,course,deploy);if(!session)return error(403,'Instructor access required');
+  const returnUrl=form.return||'',data=form.data||'',deepChallenge=form.deep_challenge||'';
+  const deepContext=returnUrl?await env.DB.prepare('SELECT return_url,return_data,expires_at,consumed_at FROM deep_link_contexts WHERE challenge=? AND deployment_id=? AND course_id=? AND user_id=?')
+    .bind(deepChallenge,deploy,course,session.user).first<{return_url:string;return_data:string;expires_at:number;consumed_at:number|null}>():null;
+  const validDeepContext=!!deepContext && deepContext.return_url===returnUrl && deepContext.return_data===data &&
+    deepContext.consumed_at===null && deepContext.expires_at>=Math.floor(Date.now()/1000);
+  if(req.method==='POST'){
+    const origin=req.headers.get('origin');if(origin && origin!==url.origin)return error(403,'Cross-site request rejected');
+    if(form.csrf!==await hmac(env.SESSION_SECRET,'create',deploy,course,session.user,returnUrl,data,deepChallenge))return error(403,'Invalid form token');
+    if(returnUrl && !validDeepContext)return error(403,'Expired, reused, or invalid Deep Linking context');
+    if(!returnUrl && deepChallenge)return error(403,'Invalid Deep Linking context');
+    if(!form.title?.trim()||!form.destination)return error(400,'Title and destination required');
+    if(!allowedDestination(form.destination,env.DESTINATION_ALLOWLIST||'',isLocalDevelopment(env)))return error(400,'Unapproved destination');
+    if(form.title.trim().length>120)return error(400,'Activity name must be 120 characters or fewer');
+    if(form.section_required==='on' && form.section!=='on')return error(400,'Section forwarding must be enabled when a section is required');
+    const generationMode=form.generation_mode||'new_each_time';
+    if(!isGenerationMode(generationMode))return error(400,'Invalid activity generation policy');
+    if(returnUrl && !env.TOOL_PRIVATE_JWK)return error(503,'Deep Linking signing key not configured');
+    if(returnUrl){
+      const reg=await env.DB.prepare('SELECT * FROM deployments WHERE id=?').bind(deploy).first<Registration>();
+      if(!reg)return error(404,'Deployment missing');
+      try{validatedDeepLinkReturn(returnUrl,reg,env);}catch{return error(403,'Deep Linking return origin not registered');}
+    }
+    const scope=['global','course','activity'].includes(form.scope)?form.scope:'course';const id=randomId();
+    const existingVersion=await env.DB.prepare('SELECT key_version FROM links WHERE deployment_id=? AND course_id=? ORDER BY created_at LIMIT 1').bind(deploy,course).first<{key_version:string}>();
+    const keyVersion=existingVersion?.key_version || activeKeyVersion(env);
+    keyForVersion(env,keyVersion);
+    const insert=env.DB.prepare('INSERT INTO links(id,deployment_id,course_id,title,destination,user_scope,forward_user,forward_course,forward_section,forward_link,forward_launch,section_required,created_by,created_at,key_version,generation_mode,live_code_required) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').bind(id,deploy,course,form.title.trim(),form.destination,scope,form.user==='on'?1:0,form.course_code==='on'?1:0,form.section==='on'?1:0,form.link==='on'?1:0,form.launch==='on'?1:0,form.section_required==='on'?1:0,session.user,new Date().toISOString(),keyVersion,generationMode,form.live_code==='on'?1:0);
+    if(returnUrl){
+      // Consume the one-time request and persist its link atomically.
+      const changes=await env.DB.batch([
+        env.DB.prepare('UPDATE deep_link_contexts SET consumed_at=? WHERE challenge=? AND deployment_id=? AND course_id=? AND user_id=? AND consumed_at IS NULL AND expires_at>=?')
+          .bind(Math.floor(Date.now()/1000),deepChallenge,deploy,course,session.user,Math.floor(Date.now()/1000)),
+        insert
+      ]);
+      if(changes[0].meta.changes!==1)return error(403,'Deep Linking context already used');
+    }else await insert.run();
+    if(returnUrl){
+      if(!env.TOOL_PRIVATE_JWK)return error(503,'Deep Linking signing key not configured');
+      const reg=await env.DB.prepare('SELECT * FROM deployments WHERE id=?').bind(deploy).first<Registration>();if(!reg)return error(404,'Deployment missing');
+      const token=await signDeepLink(env.TOOL_PRIVATE_JWK,reg.client_id,reg.issuer,{
+        [LTI+'version']:'1.3.0',[LTI+'message_type']:'LtiDeepLinkingResponse',
+        [deploymentClaim]:reg.deployment_id,
+        ['https://purl.imsglobal.org/spec/lti-dl/claim/content_items']:[{type:'ltiResourceLink',title:form.title.trim(),url:new URL('/lti/launch',env.PUBLIC_BASE_URL).toString(),custom:{bridge_link_id:id}}],
+        ['https://purl.imsglobal.org/spec/lti-dl/claim/data']:data
+      });
+      const destination=validatedDeepLinkReturn(returnUrl,reg,env);
+      return response(html('Return to Canvas',`<form id="return" method="post" action="${escapeHtml(destination.toString())}"><input type="hidden" name="JWT" value="${escapeHtml(token)}"><button>Return link to Canvas</button></form>`));
+    }
+    return response(html('Link saved',`<p>Saved activity: <strong>${escapeHtml(form.title)}</strong>. Link ID: <code>${escapeHtml(id)}</code></p><p>Saving here does not create a Canvas assignment. Use the Canvas external-tool / Deep Linking workflow to place this link for students; configure publishing, availability and due dates in Canvas.</p><a href="/instructor?course=${encodeURIComponent(course)}&deployment=${encodeURIComponent(deploy)}">Dashboard</a>`));
+  }
+  if(returnUrl&&!validDeepContext)return error(403,'Expired, reused, or invalid Deep Linking context');
+  if(!returnUrl&&deepChallenge)return error(403,'Invalid Deep Linking context');
+  const csrf=await hmac(env.SESSION_SECRET,'create',deploy,course,session.user,returnUrl,data,deepChallenge);
+  const generationOptions=(['once_per_student','reuse_generation','new_each_time'] as GenerationMode[])
+    .map(mode=>`<option value="${mode}" ${mode==='new_each_time'?'selected':''}>${generationModeLabel(mode)}</option>`).join('');
+  const forwardedParameters:Record<string,{label:string;help:string}>={
+    user:{label:'Student pseudonym',help:'A stable code for the student within the selected scope. It is not their Canvas ID.'},
+    course_code:{label:'Course pseudonym',help:'A code identifying the Canvas course without exposing its Canvas course ID.'},
+    section:{label:'Section pseudonym',help:'Available only when the student’s section has been resolved. Use this for section-specific activities.'},
+    link:{label:'Activity link ID',help:'Identifies this bridge activity link; useful when one destination serves several activities.'},
+    launch:{label:'Unique launch ID',help:'A new identifier for each successful visit from Canvas.'}
+  };
+  const checked=(name:string,yes:boolean)=>{
+    const field=forwardedParameters[name];
+    return `<label><input type="checkbox" name="${name}" ${yes?'checked':''}> Include ${field.label}</label><p class="field-help">${field.help}</p>`;
+  };
+  return response(html('Create external activity link',`<form method="post"><input type="hidden" name="course" value="${escapeHtml(course)}"><input type="hidden" name="deployment" value="${escapeHtml(deploy)}"><input type="hidden" name="return" value="${escapeHtml(returnUrl)}"><input type="hidden" name="data" value="${escapeHtml(data)}"><input type="hidden" name="deep_challenge" value="${escapeHtml(deepChallenge)}"><input type="hidden" name="csrf" value="${csrf}"><p>Set up how students open an external activity from Canvas. The bridge checks their Canvas launch, creates the selected pseudonymous identifiers, and sends them to an approved destination. Canvas continues to manage publishing, due dates, and assignment availability.</p><h2>1. Choose the activity</h2><label>Activity name <input name="title" required maxlength="120"></label><p class="field-help">Shown to instructors in the bridge dashboard; choose a name that distinguishes this activity from other links.</p><label>Destination URL <input name="destination" type="url" required size="70" placeholder="https://example.edu/activity"></label><p class="field-help">The complete HTTPS address students should open. The destination host must be on the institution’s approved list. The bridge appends the selected identifiers to this URL.</p><h2>2. Choose student identification and repeat-visit rules</h2><label>Student code scope <select name="scope"><option value="course">Within course (default)</option><option value="global">Global within deployment</option><option value="activity">Within activity</option></select></label><p class="field-help">Within course: the same student gets the same pseudonym across activities in this course. Within activity: different pseudonyms for different activities. Global within deployment: the same pseudonym across courses in this institution’s LTI deployment. No choice sends the student’s name or raw Canvas ID to the destination.</p><label>What happens when the same student opens this Canvas link again? <select name="generation_mode">${generationOptions}</select></label><p class="field-help">Once per student: only the first successful visit opens the destination. Reopen the same generation: later visits keep the same activity-attempt ID, but the destination must recognize it to restore progress. New generation each time: each visit starts with a new activity-attempt ID. Every successful visit also receives a unique launch ID. These rules apply separately to each Canvas placement.</p><h2>3. Optional live class code</h2><label><input type="checkbox" name="live_code"> Require a code for an instructor-managed live class session</label><p class="field-help">Students must enter a code from an open session before visiting the destination. After entering a valid code, students return to Canvas and open this activity again. Start and close sessions in Live sessions after saving this link. A shared code does not prove physical attendance.</p><h2>4. Choose which identifiers the destination receives</h2><p>These are pseudonymous identifiers added to the destination URL, not authentication credentials. Only enable fields the activity needs; the destination must not treat them as proof of identity.</p>${checked('user',true)}${checked('course_code',true)}${checked('section',false)}${checked('link',true)}${checked('launch',true)}<label><input type="checkbox" name="section_required"> Block launch until the student’s section is resolved</label><p class="field-help">Requires Section pseudonym to be enabled above. If no section is available from Canvas or an instructor mapping, the student cannot open the activity.</p><button>Save ${returnUrl?'and return to Canvas':'activity link'}</button><p class="field-help">${returnUrl?'This sends the new activity link back to Canvas through the current Deep Linking request.':'This saves the activity in the bridge. It does not create a Canvas assignment; use the institution’s Canvas Deep Linking workflow to place the link in Canvas.'}</p></form>`));
+}
+export default {
+  async fetch(req:Request,env:Env):Promise<Response>{
+    try{
+      const path=new URL(req.url).pathname;
+      if(path==='/health')return response(JSON.stringify({status:'ok'}),200,'application/json');
+      if(path==='/static/dashboard.js'&&req.method==='GET')return response(dashboardScript,200,'text/javascript; charset=utf-8');
+      if(path==='/lti/jwks')return env.TOOL_PRIVATE_JWK?response(JSON.stringify({keys:[publicJwk(env.TOOL_PRIVATE_JWK)]}),200,'application/json'):error(503,'Signing key unavailable');
+      if(path==='/lti/login'&&['GET','POST'].includes(req.method))return login(req,env);
+      if(path==='/lti/launch'&&req.method==='POST')return launch(req,env);
+      if(path==='/instructor/continue'&&req.method==='GET')return continueInstructor(req,env);
+      if(path==='/instructor'&&req.method==='GET')return dashboard(req,env);
+      if(path==='/instructor/sections'&&['GET','POST'].includes(req.method))return manageSections(req,env);
+      if(path==='/instructor/create'&&['GET','POST'].includes(req.method))return createLink(req,env);
+      if(path==='/instructor/live'&&['GET','POST'].includes(req.method))return manageLiveSessions(req,env);
+      if(path==='/lti/live-code'&&req.method==='POST')return submitLiveCode(req,env);
+      if(path==='/instructor/arrival'&&['GET','POST'].includes(req.method))return manageArrivalKeys(req,env);
+      if(path==='/api/arrival'&&req.method==='POST')return receiveArrival(req,env);
+      if(path==='/instructor/export'&&req.method==='GET')return exportCsv(req,env);
+      if(path==='/')return response(html('LTI Link Bridge','<p>Launch from your learning management system to access this tool.</p>'));
+      return error(404,'Not found');
+    }catch(e){return error(500,e instanceof Error?e.message:'Unhandled server error');}
+  },
+  async scheduled(_event:ScheduledController,env:Env):Promise<void>{
+    await runRetention(env);
+  }
+} satisfies ExportedHandler<Env>;

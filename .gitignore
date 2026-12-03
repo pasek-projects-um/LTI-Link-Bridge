@@ -2,5 +2,8 @@ node_modules/
 .wrangler/
 .dev.vars
 .env
-dist/
+.simulator/
+*.sqlite
+*.sqlite3
+.DS_Store
 coverage/
