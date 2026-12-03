@@ -697,13 +697,13 @@ test('instructor-defined outbound field names, fixed values and participation co
     user:'on',course_code:'on',link:'on',launch:'on',participation:'on',
     param_user:'student_code',param_course:'class_code',param_launch:'visit',
     param_participation:'survey_participant',
-    fixed_params:'study=survey\\nwave=2'
+    fixed_params:'study=survey\nwave=2'
   };
   const created=await fetch(bridge+'/instructor/create',{
     method:'POST',headers:{Cookie:cookie,Origin:bridge},body:new URLSearchParams(form)
   });
   assert.equal(created.status,200);
-  const id=(await created.text()).match(/Link ID: <code>([^<]+)<\\/code>/)?.[1];
+  const id=(await created.text()).match(/Link ID: <code>([^<]+)<\/code>/)?.[1];
   assert.ok(id);
   const one=await launch({user:'named-contract-student',link:id});
   const twice=await launch({user:'named-contract-student',link:id});
@@ -733,7 +733,7 @@ test('outbound configuration rejects colliding fields and reserved-name spoofing
   const base={course:'course-a',deployment:'sim-1',csrf:hidden(html,'csrf'),
     title:'Rejected forwarding fields',destination:sim+'/activity'};
   for(const unsafe of [{param_user:'launch'}, {param_user:'bad name'}, {fixed_params:'user=forged'},
-    {fixed_params:'study=one\\nstudy=two'}, {fixed_params:'launch=bad'}]){
+    {fixed_params:'study=one\nstudy=two'}, {fixed_params:'launch=bad'}]){
     const result=await fetch(bridge+'/instructor/create',{
       method:'POST',headers:{Cookie:cookie,Origin:bridge},
       body:new URLSearchParams({...base,...unsafe})
