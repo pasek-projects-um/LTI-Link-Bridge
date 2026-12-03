@@ -50,6 +50,15 @@ test('every distinct launch redirects and receives its own recorded UUID', async
   assert.equal(ua.searchParams.get('course'), ub.searchParams.get('course'));
   assert.ok(!ua.search.includes('student-1'));
 });
+test('Canvas framing policy is restricted to explicit simulator origin, not all HTTPS sites',async()=>{
+  const home=await fetch(bridge+'/');
+  assert.equal(home.status,200);
+  const policy=home.headers.get('content-security-policy')||'';
+  assert.match(policy,/frame-ancestors http:\/\/localhost:8788/);
+  assert.match(policy,/form-action 'self' http:\/\/localhost:8788/);
+  assert.doesNotMatch(policy,/frame-ancestors https:/);
+  assert.doesNotMatch(policy,/form-action 'self' https:/);
+});
 test('course and activity scopes differ and missing identity is allowed', async () => {
   const a = await launch({ user: 'student-1', link: 'sim-activity-a', missing: 'identity' });
   const b = await launch({ user: 'student-1', link: 'sim-activity-b' });
