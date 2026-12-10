@@ -34,24 +34,6 @@ export async function runRetention(env:RetentionEnv,now=Date.now()):Promise<void
     "WHERE c.deployment_id=i.deployment_id AND c.course_id=i.course_id AND c.user_id=i.user_id "+
     "AND c.user_code=l.user_code)) "+
     "ORDER BY i.last_seen,i.user_id LIMIT 300";
-  // Remove dependent live cohort memberships before deleting the cohort itself.
-  // Preserve a cohort while a retained launch still references it.
-  await env.DB.batch([
-    env.DB.prepare(`DELETE FROM live_admissions WHERE session_id IN (
-      SELECT id FROM live_sessions WHERE created_at<? AND
-      NOT EXISTS (SELECT 1 FROM launches WHERE live_session_id=live_sessions.id)
-      LIMIT 300)`).bind(identityCutoff),
-    env.DB.prepare(`DELETE FROM live_code_challenges WHERE session_id IN (
-      SELECT id FROM live_sessions WHERE created_at<? AND
-      NOT EXISTS (SELECT 1 FROM launches WHERE live_session_id=live_sessions.id)
-      LIMIT 300)`).bind(identityCutoff)
-  ]);
-  await env.DB.prepare(`DELETE FROM live_sessions WHERE id IN (
-    SELECT id FROM live_sessions WHERE created_at<? AND
-    NOT EXISTS (SELECT 1 FROM launches WHERE live_session_id=live_sessions.id) AND
-    NOT EXISTS (SELECT 1 FROM live_admissions WHERE session_id=live_sessions.id) AND
-    NOT EXISTS (SELECT 1 FROM live_code_challenges WHERE session_id=live_sessions.id)
-    LIMIT 300)`).bind(identityCutoff).run();
   await env.DB.batch([
     // Attempt records follow the same institution-approved retention period
     // as successful launches, including blocked single-use attempts.
@@ -60,6 +42,26 @@ export async function runRetention(env:RetentionEnv,now=Date.now()):Promise<void
     env.DB.prepare('DELETE FROM arrival_events WHERE launch_id IN ('+oldestLaunches+')').bind(launchCutoff),
     env.DB.prepare('DELETE FROM launches WHERE id IN ('+oldestLaunches+')').bind(launchCutoff)
   ]);
+  // Expire unreferenced live cohorts and their membership/challenge records.
+  // A cohort with a retained launch remains available for audit. Closing a
+  // cohort is an instructor action; retention never closes a live cohort still
+  // in use merely because its creation date is old.
+  await env.DB.batch([
+    env.DB.prepare(`DELETE FROM live_admissions WHERE session_id IN (
+      SELECT id FROM live_sessions WHERE created_at<? AND state='closed' AND
+      NOT EXISTS (SELECT 1 FROM launches WHERE live_session_id=live_sessions.id)
+      LIMIT 300)`).bind(identityCutoff),
+    env.DB.prepare(`DELETE FROM live_code_challenges WHERE session_id IN (
+      SELECT id FROM live_sessions WHERE created_at<? AND state='closed' AND
+      NOT EXISTS (SELECT 1 FROM launches WHERE live_session_id=live_sessions.id)
+      LIMIT 300)`).bind(identityCutoff)
+  ]);
+  await env.DB.prepare(`DELETE FROM live_sessions WHERE id IN (
+    SELECT id FROM live_sessions WHERE created_at<? AND state='closed' AND
+    NOT EXISTS (SELECT 1 FROM launches WHERE live_session_id=live_sessions.id) AND
+    NOT EXISTS (SELECT 1 FROM live_admissions WHERE session_id=live_sessions.id) AND
+    NOT EXISTS (SELECT 1 FROM live_code_challenges WHERE session_id=live_sessions.id)
+    LIMIT 300)`).bind(identityCutoff).run();
   // Once old launches and attempts have aged out, remove orphaned activity
   // generations unless a retained launch or click attempt still references one.
   await env.DB.prepare(`DELETE FROM link_generations WHERE generation_id IN (
