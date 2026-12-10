@@ -362,6 +362,19 @@ test('scheduled retention removes aged activity and mapping records while preser
   assert.equal((await fetch(bridge+'/health')).status,200);
 });
 
+test('retention still preserves active launch history and the Worker remains healthy',async()=>{
+  const item=await launch({user:'retention-live-user',link:'sim-activity-a'});
+  assert.equal(item.post.status,303);
+  const cron=await fetch(bridge+'/cdn-cgi/local/scheduled?cron=0+5+*+*+*');
+  assert.equal(cron.status,200);
+  const teacher=await launch({role:'instructor',kind:'dashboard',user:'teacher-1'});
+  const cookie=teacher.post.headers.get('set-cookie').split(';')[0];
+  const csv=await fetch(bridge+'/instructor/export?course=course-a&deployment=sim-1&type=launches',{
+    headers:{Cookie:cookie}
+  });
+  assert.equal(csv.status,200);
+  assert.ok((await csv.text()).includes(new URL(item.post.headers.get('location')).searchParams.get('launch')));
+});
 test('Canvas enrollment API resolves verified student sections, sorts multiple memberships, and excludes unrelated enrollments',async()=>{
   const single=await launch({user:'api-1',link:'sim-activity-a'});
   assert.equal(single.post.status,303);
