@@ -59,7 +59,7 @@ The **Additional fixed URL parameters** field accepts up to twelve lines of `nam
 
 The optional **Stable participation code** is a keyed pseudonym unique to the Canvas student and activity link. The same student receives the same code on later visits to that activity, even though each successful visit gets a new launch ID; a different activity link receives a different participation code. An external survey can record this code in its response dataset to support a separate offline join. It is **not** a sign-in credential or proof of completion.
 
-These options require D1 migration `0013_forwarding_configuration.sql`. This feature does not yet include persistent randomized study-group assignment or a full snapshot of outbound query parameters in every launch record; those are tracked separately as scope and audit gaps.
+These options require D1 migration `0013_forwarding_configuration.sql`. Persistent randomized study-group assignment remains unimplemented. After migration `0014_outbound_evidence.sql`, successful new launches store an ordered JSON snapshot of the exact outgoing query-name/value pairs in the launch CSV as `outbound_query_json`. Historical rows retain a null snapshot; the bridge never reconstructs past evidence from modified configuration. A redirect is recorded as issued only after this evidence is committed, but this does not prove the destination loaded.
 
 ## Activity generation policies
 
