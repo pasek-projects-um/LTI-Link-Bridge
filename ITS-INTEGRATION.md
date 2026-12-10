@@ -73,6 +73,14 @@ The policy is enforced using the **verified Canvas user ID** scoped to deploymen
 - Signed Deep Linking launches create an expiring, single-use D1 context. The context and new link are committed atomically; retries after the first save are rejected. The new context table is created in migration `0008_deep_link_contexts.sql` and scheduled cleanup removes expired requests.
 - These checks are validated against the local signed simulator, **not** a U-M Canvas integration. Do not claim an institutional penetration test, privacy approval or production readiness.
 
+## ITS feasibility package and recent engineering changes
+
+For the first conversation, use [ITS-FEASIBILITY-HANDOFF.md](ITS-FEASIBILITY-HANDOFF.md) as the concise outline of the synthetic-only pilot and questions for ITS. It supersedes any implication that the repository has been deployed to or verified against a university-managed Canvas instance.
+
+Changes completed after the dated adversarial audit include: explicit Canvas framing origins; HTTPS platform JWKS outside local simulation; sanitized unexpected error messages; instructor-configurable outbound field names and fixed study fields; stable per-activity participation pseudonyms; and database snapshots of the ordered outbound URL query fields before a redirect is returned. These records do not prove delivery to the destination or completion. When approved retention is enabled, cleanup also removes orphaned historical generations and closed live-session records after dependent launch data has expired. Real Canvas identifiers, role policy, section API permissions, browser acceptance, data processing and incident-response procedures **remain unresolved**.
+
+Required schema changes include `0013_forwarding_configuration.sql` and `0014_outbound_evidence.sql`, in addition to earlier migrations. Never assume the current main branch has been registered with university Canvas.
+
 ## Testing and approval checklist
 - [x] Implement local test-key Canvas simulator and automated OIDC, replay, launch, Deep Linking and authorization tests (Cloudflare CI).
 - [ ] Extend test suite and perform Canvas browser validation with university test environment.
