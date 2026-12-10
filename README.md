@@ -2,6 +2,8 @@
 
 A **work-in-progress** institution-agnostic LTI 1.3 Canvas tool for linking to instructor-approved external activities with keyed pseudonyms and durable per-launch logs. Cloudflare Workers + D1 + TypeScript. Not yet suitable for storing real student records or for institutional registration.
 
+For an initial institutional feasibility conversation, start with [ITS-FEASIBILITY-HANDOFF.md](ITS-FEASIBILITY-HANDOFF.md). It identifies what has been tested locally and exactly which Canvas and privacy questions remain with ITS.
+
 ## How instructors and students use the bridge
 
 The bridge connects a Canvas activity link to an approved external website without sending raw Canvas student IDs or names to that site. **Canvas controls assignment availability and due dates; the bridge controls verified launches and the pseudonymous identifiers supplied to the destination.** This is a development prototype, not an approved production service.
