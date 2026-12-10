@@ -5,7 +5,7 @@ import { runRetention } from './retention.ts';
 import { dashboardScript } from './dashboard-script.ts';
 import { lookupCanvasSections } from './canvas.ts';
 import { isGenerationMode, generationModeLabel, type GenerationMode } from './generation-policy.ts';
-import { recordVerifiedLaunch } from './launch-recording.ts';
+import { recordVerifiedLaunch, finalizeVerifiedLaunch } from './launch-recording.ts';
 import { createLiveSession, getOpenLiveSession, getLatestLiveSession, admittedToSession, admitStudent, closeLiveSession, type LiveSession } from './live-sessions.ts';
 
 interface Env {
@@ -458,6 +458,12 @@ async function handleResource(env:Env,claims:Launch,reg:Registration,token:strin
     participation:participationCode
   },JSON.parse(String(link.parameter_names_json||'{}')),
      JSON.parse(String(link.fixed_params_json||'{}')));
+  try {
+    if(!await finalizeVerifiedLaunch(env.DB,eventId,target))
+      return error(503,'Launch could not be finalized; destination not opened');
+  }catch{
+    return error(503,'Launch evidence could not be logged; destination not opened');
+  }
   return response('',303,'text/plain',{'Location':target});
 }
 async function handleDeepLink(req:Request,env:Env,claims:Launch,reg:Registration):Promise<Response>{
@@ -567,7 +573,7 @@ async function exportCsv(req:Request,env:Env):Promise<Response>{
     ? ['attempt_id','attempted_at','deployment_id','course_id','link_id','resource_link_id','user_code','outcome','launch_id','generation_id','live_session_id']
     : identities
     ? ['user_id','full_name','email','user_code','scope','link_id','key_version','section_ids','first_seen','last_seen']
-    : ['id','event_time','institution','deployment_id','course_id','course_code','user_code','section_code','link_id','destination_origin','resource_link_id','status','redirect_status','error_code','key_version','generation_id','live_session_id','destination_opened_at'];
+    : ['id','event_time','institution','deployment_id','course_id','course_code','user_code','section_code','link_id','destination_origin','resource_link_id','status','redirect_status','error_code','key_version','generation_id','live_session_id','outbound_query_json','destination_opened_at'];
   if(identities){
     const auditDetails=JSON.stringify({scope:'identity_mapping',link:link||null,user:user||null});
     await env.DB.prepare('INSERT INTO audit_events(id,time,deployment_id,course_id,actor_id,action,details) VALUES(?,?,?,?,?,?,?)')
