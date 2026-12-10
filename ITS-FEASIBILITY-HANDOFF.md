@@ -39,6 +39,12 @@ Would the university permit and support an **isolated, synthetic-account Canvas 
 
 **Go/no-go evidence:** Demonstrate successful signed launch, redirect and durable log; demonstrate denied access for a student to instructor mapping CSV; demonstrate denied cross-course access and replay; prove no raw Canvas IDs/names/emails reach destination; identify Canvas IDs and sections in test-only requests; document browser behavior and return URL. Stop on unexpected identifiers, leakage of credentials, cross-course access, logging failures, or unauthorized data.
 
+## Explicit deferred product scope
+
+The following items are **not required for the initial technical compatibility question** and should not be described as implemented: persistent balanced/independent study-group randomization and shared pools; instructor self-service reset of exhausted single-use attempts; ordinary non-LTI click links; a lockfile/reproducible dependency installation and institutional accessibility audit. The initial pilot can test authenticated LTI launches with pseudonymous fields and current CSV exports without these additions. If ITS requires any of these before test registration, they become specific follow-up requirements rather than unstated assumptions.
+
+**Current known architectural limitation:** A once-per-student link is consumed when the bridge issues a durable redirect, even if the external destination later fails to load. Use repeat-visit mode for the synthetic pilot, not the single-use setting, until an instructor recovery flow is designed.
+
 ## Specific questions to send ITS
 
 1. Is an institution-approved *test* LTI 1.3 developer key and Deep Linking workflow available for a faculty-developed tool, and which office provisions it?
