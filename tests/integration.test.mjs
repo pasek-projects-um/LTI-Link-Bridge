@@ -59,6 +59,26 @@ test('Canvas framing policy is restricted to explicit simulator origin, not all 
   assert.doesNotMatch(policy,/frame-ancestors https:/);
   assert.doesNotMatch(policy,/form-action 'self' https:/);
 });
+test('durable outbound query evidence matches the exact redirected query, including duplicates',async()=>{
+  const item=await launch({user:'evidence-student-1',link:'sim-activity-a'});
+  assert.equal(item.post.status,303);
+  const destination=new URL(item.post.headers.get('location'));
+  const id=destination.searchParams.get('launch');
+  const teacher=await launch({role:'instructor',kind:'dashboard',user:'teacher-1'});
+  const cookie=teacher.post.headers.get('set-cookie').split(';')[0];
+  const exported=await fetch(bridge+'/instructor/export?course=course-a&deployment=sim-1&type=launches',{
+    headers:{Cookie:cookie}
+  });
+  assert.equal(exported.status,200);
+  const text=await exported.text();
+  assert.match(text,/outbound_query_json/);
+  const row=text.split('\r\n').find(x=>x.includes(id));
+  assert.ok(row,'Expected launch must exist in the export');
+  const expected=JSON.stringify([...destination.searchParams.entries()]);
+  // CSV doubles quotes around embedded JSON strings.
+  assert.ok(row.includes(expected.replaceAll('"','""')),'Exact outgoing query pairs must be durable');
+  assert.ok(row.includes('"issued"'));
+});
 test('course and activity scopes differ and missing identity is allowed', async () => {
   const a = await launch({ user: 'student-1', link: 'sim-activity-a', missing: 'identity' });
   const b = await launch({ user: 'student-1', link: 'sim-activity-b' });
