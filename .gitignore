@@ -12,3 +12,8 @@ coverage/
 pilot.json
 pilot-registration.json
 pilot-registration.sql
+
+demo-platform.json
+demo-bridge.json
+demo-bootstrap.sql
+audit-evidence/

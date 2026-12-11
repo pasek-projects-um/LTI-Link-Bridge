@@ -28,3 +28,17 @@ jobs:
           name: npm-audit-evidence
           path: audit-evidence/
           retention-days: 14
+  demo-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - name: Generate isolated nonsecret demonstration configuration
+        run: node scripts/prepare-hosted-demo.mjs https://demo.example.test https://bridge-demo.example.test a1111111-2222-4333-8444-555555555555
+      - name: Build both Workers without provisioning or credentials
+        run: |
+          npx wrangler deploy --dry-run --config demo-platform.json --outdir /tmp/demo-platform-build
+          npx wrangler deploy --dry-run --config demo-bridge.json --outdir /tmp/demo-bridge-build
