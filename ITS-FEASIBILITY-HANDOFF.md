@@ -38,14 +38,14 @@ Would the university permit and support an **isolated, synthetic-account Canvas 
 - One Canvas test course and 2+ synthetic student accounts (at least two sections); one instructor.
 - LTI Deep Linking enabled, with `/lti/login`, `/lti/launch`, `/lti/jwks` registered.
 - One approved HTTPS destination that displays received non-secret query parameters.
-- Optional Canvas REST permissions deferred until the basic launch and Deep Linking paths work. Section mapping can initially be manual.
+- No Canvas REST credential requested: use the signed section substitution, with manual mappings as a fallback.
 - ITS specifies an approved hostname/origin, key custody, test data terms and appropriate security/privacy reviewers.
 
-**Go/no-go evidence:** Demonstrate successful signed launch, redirect and durable log; demonstrate denied access for a student to instructor mapping CSV; demonstrate denied cross-course access and replay; prove no raw Canvas IDs/names/emails reach destination; identify Canvas IDs and sections in test-only requests; document browser behavior and return URL. Stop on unexpected identifiers, leakage of credentials, cross-course access, logging failures, or unauthorized data.
+**Go/no-go evidence:** Demonstrate successful signed launch, redirect and durable log; demonstrate denied access for a student to instructor mapping CSV; demonstrate denied cross-course access and replay; prove no raw Canvas IDs/names/emails reach destination; verify section pseudonyms and actual section memberships using synthetic accounts; document browser behavior and return URL. Stop on unexpected identifiers, leakage of credentials, cross-course access, logging failures, or unauthorized data.
 
 ## Explicit deferred product scope
 
-The following items are **not required for the initial technical compatibility question** and should not be described as implemented: persistent balanced/independent study-group randomization and shared pools; instructor self-service reset of exhausted single-use attempts; ordinary non-LTI click links; a lockfile/reproducible dependency installation and institutional accessibility audit. The initial pilot can test authenticated LTI launches with pseudonymous fields and current CSV exports without these additions. If ITS requires any of these before test registration, they become specific follow-up requirements rather than unstated assumptions.
+The following items are **not required for the initial technical compatibility question** and should not be described as implemented: persistent balanced/independent study-group randomization and shared pools; instructor self-service reset of exhausted single-use attempts; ordinary non-LTI click links; an institutional accessibility audit. The initial pilot can test authenticated LTI launches with pseudonymous fields and current CSV exports without these additions. If ITS requires any of these before test registration, they become specific follow-up requirements rather than unstated assumptions.
 
 **Current known architectural limitation:** A once-per-student link is consumed when the bridge issues a durable redirect, even if the external destination later fails to load. Use repeat-visit mode for the synthetic pilot, not the single-use setting, until an instructor recovery flow is designed.
 

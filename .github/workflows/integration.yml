@@ -11,7 +11,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: npm install --no-audit --no-fund
+      - run: npm ci --no-audit --no-fund
       - run: npm run typecheck
       - run: node simulator/setup.mjs
       - run: npx wrangler d1 migrations apply DB --local
@@ -33,11 +33,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: npm install --no-audit --no-fund
+      - run: npm ci --no-audit --no-fund
       - run: node simulator/setup.mjs
       - run: npx wrangler d1 migrations apply DB --local
       - run: npx wrangler d1 execute DB --local --file=.simulator/bootstrap.sql
-      - name: Run restricted profile integration
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Run restricted profile integration and browser acceptance
         run: |
           set -eu
           node simulator/server.mjs > /tmp/lti-pilot-simulator.log 2>&1 &
@@ -46,14 +48,4 @@ jobs:
           WORKER_PID=$!
           trap 'kill "$SIM_PID" "$WORKER_PID" 2>/dev/null || true; cat /tmp/lti-pilot-simulator.log; tail -100 /tmp/lti-pilot-worker.log' EXIT
           node --test tests/pilot.integration.test.mjs
-      - name: Install Chromium
-        run: npx playwright install --with-deps chromium
-      - name: Browser acceptance and preliminary accessibility scan (local synthetic accounts)
-        run: |
-          set -eu
-          node simulator/server.mjs > /tmp/lti-browser-simulator.log 2>&1 &
-          SIM_PID=$!
-          npx wrangler dev --local --port 8787 --var RESTRICTED_PILOT:1 --var REQUIRE_BROWSER_STATE:1 > /tmp/lti-browser-worker.log 2>&1 &
-          WORKER_PID=$!
-          trap 'kill "$SIM_PID" "$WORKER_PID" 2>/dev/null || true; cat /tmp/lti-browser-simulator.log; tail -100 /tmp/lti-browser-worker.log' EXIT
           npm run test:browser
