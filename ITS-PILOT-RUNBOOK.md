@@ -52,3 +52,5 @@ For a first deployment, explicitly create a new Worker and D1 in the authorized 
 See [ITS operational and review worksheet](ITS-OPERATIONS-AND-REVIEW.md) for incident handling, rollback, access and data deletion ownership, HECVAT/accessibility evidence gaps. Run `node scripts/verify-pilot-host.mjs pilot.json` only after authorized deployment. This is read-only and must pass before sending ITS a registration URL.
 
 Embedded storage-based instructor launches require an explicit first-party confirmation in the new tab before opening the builder/dashboard. This avoids relying on cookies set during an automatic cross-site redirect. Only the explicitly enabled HTTP loopback simulator can omit Secure on the top-level Lax instructor cookie; all HTTPS deployments retain Secure.
+
+The separate [hosted signed demonstration package](ITS-HOSTED-DEMO.md) can be deployed on two approved HTTPS origins with an independently isolated D1 and keys. It cannot be registered in real Canvas. The actual review and registration URLs remain pending authorized provisioning.

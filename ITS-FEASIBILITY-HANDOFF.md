@@ -68,3 +68,5 @@ The following items are **not required for the initial technical compatibility q
 - CI: `.github/workflows/ci.yml`, `.github/workflows/integration.yml`.
 
 **No university credentials, Canvas registrations, live student data, or actual institutional security acceptance are represented by this document.**
+
+The optional [hosted signed review demo](ITS-HOSTED-DEMO.md) has a separate deployment package, fixed synthetic identities, and access gating. It is not an institutional Canvas installation, and no live demonstration URL has been verified.

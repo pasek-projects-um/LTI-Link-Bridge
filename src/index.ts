@@ -15,6 +15,7 @@ interface Env {
   TOOL_PRIVATE_JWK?: string; PUBLIC_BASE_URL: string; SESSION_TTL_SECONDS?: string; CANVAS_ALLOWED_ORIGINS?: string;
   DESTINATION_ALLOWLIST?: string; ENABLE_LOCAL_HTTP?: string; CANVAS_API_TOKENS?: string;
   RESTRICTED_PILOT?: string; REQUIRE_BROWSER_STATE?: string;
+  DEMO_ONLY?: string; DEMO_PLATFORM_ORIGIN?: string;
   RETENTION_ENABLED?: string; RETENTION_LAUNCH_DAYS?: string; RETENTION_IDENTITY_DAYS?: string; RETENTION_AUDIT_DAYS?: string;
 }
 type Registration = {id:string;institution:string;issuer:string;client_id:string;deployment_id:string;auth_url:string;jwks_url:string;deep_link_return_origins?:string|null;canvas_api_origin?:string|null};
@@ -154,6 +155,7 @@ async function login(req:Request,env:Env):Promise<Response>{
   const fields=req.method==='POST'?await parseForm(req):Object.fromEntries(new URL(req.url).searchParams);
   const issuer=fields.iss,clientId=fields.client_id,target=fields.target_link_uri;
   if(!issuer||!clientId||!target)return error(400,'Missing login initiation parameters');
+  if(env.DEMO_ONLY==='1' && (env.RESTRICTED_PILOT!=='1'||issuer!==env.DEMO_PLATFORM_ORIGIN||clientId!=='bridge-demo-client'))return error(403,'Demo registrations only');
   const deployment=await registration(env,issuer,clientId);
   if(!deployment)return error(403,'Unregistered platform/client');
   let targetUrl:URL;try{targetUrl=new URL(target);}catch{return error(400,'Invalid target URI');}
@@ -212,6 +214,7 @@ async function verifyLaunch(req:Request,env:Env,form:Record<string,string>) {
   if(!actualRegistration)throw new Error('Deployment mismatch');
   if(actualRegistration.jwks_url!==registration.jwks_url || actualRegistration.auth_url!==registration.auth_url)
     throw new Error('Inconsistent platform registration for deployment');
+  if(env.DEMO_ONLY==='1' && (env.RESTRICTED_PILOT!=='1'||actualRegistration.issuer!==env.DEMO_PLATFORM_ORIGIN||actualRegistration.client_id!=='bridge-demo-client'||actualRegistration.deployment_id!=='bridge-demo-deployment'||claims[courseClaim]?.id!=='demo-course'||!['demo-instructor','demo-student-one','demo-student-two'].includes(claims.sub)))throw new Error('Demo claims only');
   if(claims[LTI+'version']!=='1.3.0')throw new Error('Unsupported LTI version');
   if(!['LtiResourceLinkRequest','LtiDeepLinkingRequest'].includes(claims[messageClaim]))throw new Error('Unsupported LTI message type');
   if(!Array.isArray(claims[roleClaim]) || !claims[roleClaim].every((r:unknown)=>typeof r==='string'))throw new Error('Missing or invalid LTI roles');
@@ -940,7 +943,7 @@ export default {
     try{
       const path=new URL(req.url).pathname;
       if(path==='/health')return response(JSON.stringify({status:'ok'}),200,'application/json');
-      if(path==='/lti/config.json'&&req.method==='GET')return response(JSON.stringify(canvasDeveloperKey(env.PUBLIC_BASE_URL)),200,'application/json');
+      if(path==='/lti/config.json'&&req.method==='GET')return env.DEMO_ONLY==='1'?error(403,'Synthetic demo cannot be registered in Canvas'):response(JSON.stringify(canvasDeveloperKey(env.PUBLIC_BASE_URL)),200,'application/json');
       if(env.RESTRICTED_PILOT==='1' && ['/instructor/arrival','/api/arrival','/instructor/live','/lti/live-code'].includes(path))return error(403,'Feature disabled in restricted pilot');
       if(path==='/static/platform-storage.js'&&req.method==='GET')return response(platformStorageScript,200,'text/javascript; charset=utf-8');
       if(path==='/static/dashboard.js'&&req.method==='GET')return response(dashboardScript,200,'text/javascript; charset=utf-8');
