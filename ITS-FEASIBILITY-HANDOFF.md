@@ -4,7 +4,7 @@
 
 ## Test installation materials
 
-See [pilot runbook](ITS-PILOT-RUNBOOK.md) and [security/data-flow worksheet](ITS-SECURITY-DATA-FLOW.md). The generated Canvas developer-key JSON is served at `/lti/config.json` on an approved deployed host; it requests no service scopes and uses anonymous privacy. The restricted pilot requests section IDs via a signed Canvas custom field, not a REST token. Browser-bound state is mandatory in this profile; if Canvas blocks its cookie, Platform Storage remains an implementation blocker. No hosted URL or real Canvas test is claimed.
+See [pilot runbook](ITS-PILOT-RUNBOOK.md) and [security/data-flow worksheet](ITS-SECURITY-DATA-FLOW.md). The generated Canvas developer-key JSON is served at `/lti/config.json` on an approved deployed host; it requests no service scopes and uses anonymous privacy. The restricted pilot requests section IDs via a signed Canvas custom field, not a REST token. Browser-bound state is mandatory in this profile; Canvas Platform Storage is implemented as the alternative to cookies when advertised, with a fail-closed full-window retry path. Real Canvas acceptance remains required. No hosted URL or real Canvas test is claimed.
 
 ## The specific question for ITS
 

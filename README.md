@@ -4,7 +4,7 @@ A **work-in-progress** institution-agnostic LTI 1.3 Canvas tool for linking to i
 
 For an initial institutional feasibility conversation, start with [ITS-FEASIBILITY-HANDOFF.md](ITS-FEASIBILITY-HANDOFF.md). It identifies what has been tested locally and exactly which Canvas and privacy questions remain with ITS.
 
-For a restricted synthetic test, see [ITS-PILOT-RUNBOOK.md](ITS-PILOT-RUNBOOK.md) and [ITS-SECURITY-DATA-FLOW.md](ITS-SECURITY-DATA-FLOW.md). After dependency installation, `npm run demo:local` starts the local signed simulator and Worker. Do not publish simulator endpoints.
+For preliminary security/compliance and operations evidence see [ITS-OPERATIONS-AND-REVIEW.md](ITS-OPERATIONS-AND-REVIEW.md). For a restricted synthetic test, see [ITS-PILOT-RUNBOOK.md](ITS-PILOT-RUNBOOK.md) and [ITS-SECURITY-DATA-FLOW.md](ITS-SECURITY-DATA-FLOW.md). After dependency installation, `npm run demo:local` starts the local signed simulator and Worker. Do not publish simulator endpoints.
 
 ## How instructors and students use the bridge
 

@@ -1,10 +1,11 @@
 import { LTI, INSTRUCTOR, ADMIN, randomId, urlToken, pseudonym, fingerprint, verifyPlatformJwt, signDeepLink, publicJwk, hmac } from './crypto.ts';
 import { buildDestination, allowedDestination, escapeHtml, DEFAULT_PARAMS, validateForwardNames, validateFixedParams, parseFixedParameters, type OutboundName } from './links.ts';
-import { isLocalDevelopment, validatedDeepLinkReturn } from './policy.ts';
+import { isLocalDevelopment, safeExternalUrl, validatedDeepLinkReturn } from './policy.ts';
 import { runRetention } from './retention.ts';
 import { dashboardScript } from './dashboard-script.ts';
 import { lookupCanvasSections } from './canvas.ts';
 import { canvasDeveloperKey, signedSectionIds } from './canvas-config.ts';
+import { platformStorageScript } from './platform-storage.ts';
 import { isGenerationMode, generationModeLabel, type GenerationMode } from './generation-policy.ts';
 import { recordVerifiedLaunch, finalizeVerifiedLaunch } from './launch-recording.ts';
 import { createLiveSession, getOpenLiveSession, getLatestLiveSession, admittedToSession, admitStudent, closeLiveSession, type LiveSession } from './live-sessions.ts';
@@ -58,8 +59,8 @@ function canvasContentSecurityPolicy(env:Env):string {
 function response(body:string, status=200, type='text/html; charset=utf-8', headers:Record<string,string>={}) {
   return new Response(body,{status,headers:{...securityHeaders,'Content-Type':type,...headers}});
 }
-function error(status:number, message:string) { return response(`<h1>${status}</h1><p>${escapeHtml(message)}</p>`,status); }
-function html(title:string,body:string) {return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title><style>body{font:16px system-ui;max-width:1100px;margin:3rem auto;padding:0 1rem;color:#182234}nav{display:flex;flex-wrap:wrap;gap:1rem;margin:1rem 0}input,select,textarea{max-width:100%;box-sizing:border-box}a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px solid #2451a0;outline-offset:3px}a{color:#2451a0}input,select,button{padding:.55rem;margin:.3rem}.field-help{margin:.1rem .3rem .85rem;color:#45546a;max-width:70ch;font-size:.92rem;line-height:1.45}.field-row{margin:.8rem 0;padding:.6rem;border-left:3px solid #cad3df}textarea{display:block;max-width:100%;width:34rem;padding:.5rem}h2{margin-top:1.7rem}label{font-weight:500}table{border-collapse:collapse;width:100%}td,th{padding:.6rem;border-bottom:1px solid #ddd;text-align:left}label{display:block;margin:.4rem}section{padding:1rem;background:#f5f7fb;margin:1rem 0;border-radius:.4rem}</style><main><h1>${escapeHtml(title)}</h1>${body}</main></html>`;}
+function error(status:number, message:string) { return response(html('Request unsuccessful ('+status+')',`<p role="alert">${escapeHtml(message)}</p>`),status); }
+function html(title:string,body:string) {return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title><style>body{font:16px system-ui;max-width:1100px;margin:3rem auto;padding:0 1rem;color:#182234}nav{display:flex;flex-wrap:wrap;gap:1rem;margin:1rem 0}input,select,textarea{max-width:100%;box-sizing:border-box}a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px solid #2451a0;outline-offset:3px}a{color:#2451a0}input,select,button{padding:.55rem;margin:.3rem}.field-help{margin:.1rem .3rem .85rem;color:#45546a;max-width:70ch;font-size:.92rem;line-height:1.45}.field-row{margin:.8rem 0;padding:.6rem;border-left:3px solid #cad3df}textarea{display:block;max-width:100%;width:34rem;padding:.5rem}h2{margin-top:1.7rem}label{font-weight:500}table{border-collapse:collapse;width:100%}main{overflow-wrap:anywhere}pre,code{overflow-wrap:anywhere}table{display:block;overflow-x:auto;max-width:100%}td,th{padding:.6rem;border-bottom:1px solid #ddd;text-align:left}label{display:block;margin:.4rem}section{padding:1rem;background:#f5f7fb;margin:1rem 0;border-radius:.4rem}</style><main><h1>${escapeHtml(title)}</h1>${body}</main></html>`;}
 function timeCell(value:unknown):string {
   const stamp=String(value??'');
   if(!stamp)return '—';
@@ -94,13 +95,13 @@ function keyForVersion(env:Env,version:string):string {
 }
 function contextId(claims:Launch):string {const value=claims[courseClaim]?.id; if(typeof value!=='string' || !value) throw new Error('Missing course context');return value;}
 function resourceId(claims:Launch):string {const value=claims[resourceClaim]?.id; if(typeof value!=='string' || !value) throw new Error('Missing resource link');return value;}
-function cookieHeader(value:string,ttl:number,site:'None'|'Lax'='None') {return `${cookieName}=${value}; HttpOnly; Secure; SameSite=${site}; Path=/; Max-Age=${ttl}`;}
+function cookieHeader(value:string,ttl:number,site:'None'|'Lax'='None',localLax=false) {return `${cookieName}=${value}; HttpOnly; ${localLax?'':'Secure; '}SameSite=${site}; Path=/; Max-Age=${ttl}`;}
 async function sessionCookie(env:Env,user:string,course:string,deploy:string,site:'None'|'Lax'='None'):Promise<string>{
   const configuredTtl=Number(env.SESSION_TTL_SECONDS || '14400');
   const ttl=Number.isFinite(configuredTtl)?Math.max(300,Math.min(14400,Math.floor(configuredTtl))):14400;
   const exp=Math.floor(Date.now()/1000)+ttl;
   const data=[user,course,deploy,String(exp)].map(encodeURIComponent).join('|');
-  return cookieHeader(`${encodeURIComponent(data)}.${await hmac(env.SESSION_SECRET,'session',data)}`,ttl,site);
+  return cookieHeader(`${encodeURIComponent(data)}.${await hmac(env.SESSION_SECRET,'session',data)}`,ttl,site,site==='Lax'&&isLocalDevelopment(env));
 }
 async function readSession(req:Request,env:Env):Promise<{user:string;course:string;deploy:string}|null>{
   try {
@@ -132,16 +133,21 @@ async function makeInstructorTicket(env:Env,user:string,course:string,deploy:str
   return '/instructor/continue?ticket='+encodeURIComponent(ticket);
 }
 async function continueInstructor(req:Request,env:Env):Promise<Response> {
-  const ticket=new URL(req.url).searchParams.get('ticket')||'';
+  const url=new URL(req.url);
+  const interactive=url.searchParams.get('interactive')==='1';
+  const ticket=req.method==='POST'?(await parseForm(req)).ticket||'':url.searchParams.get('ticket')||'';
+  if(req.method==='POST' && (!interactive||req.headers.get('origin')!==new URL(env.PUBLIC_BASE_URL).origin))return error(403,'Cross-origin session continuation refused');
   const stored=await env.DB.prepare('SELECT * FROM instructor_tickets WHERE ticket=?')
     .bind(ticket).first<{deployment_id:string;course_id:string;user_id:string;next_path:string;expires_at:number;consumed_at:number|null}>();
   const now=Math.floor(Date.now()/1000);
   if(!stored || stored.consumed_at!==null || stored.expires_at<now)return error(403,'Expired or reused instructor continuation');
   if(!stored.next_path.startsWith('/instructor') || stored.next_path.startsWith('//'))return error(403,'Invalid continuation');
+  if(interactive&&req.method==='GET')return response(html('Continue to instructor tools','<p>Confirm this session in a full window. This allows your browser to establish a first-party session.</p><form method="post" action="/instructor/continue?interactive=1"><input type="hidden" name="ticket" value="'+escapeHtml(ticket)+'"><button>Continue to instructor tools</button></form>'));
   const changed=await env.DB.prepare('UPDATE instructor_tickets SET consumed_at=? WHERE ticket=? AND consumed_at IS NULL AND expires_at>=?')
     .bind(now,ticket,now).run();
   if(changed.meta.changes!==1)return error(403,'Instructor continuation already used');
   const cookie=await sessionCookie(env,stored.user_id,stored.course_id,stored.deployment_id,'Lax');
+  if(interactive)return response(html('Instructor session ready','<p><a href="'+escapeHtml(stored.next_path)+'">Open instructor tools</a></p>'),200,'text/html; charset=utf-8',{'Set-Cookie':cookie});
   return response('',303,'text/plain',{'Set-Cookie':cookie,'Location':stored.next_path});
 }
 async function login(req:Request,env:Env):Promise<Response>{
@@ -153,29 +159,43 @@ async function login(req:Request,env:Env):Promise<Response>{
   let targetUrl:URL;try{targetUrl=new URL(target);}catch{return error(400,'Invalid target URI');}
   if(targetUrl.toString()!==new URL('/lti/launch',env.PUBLIC_BASE_URL).toString())return error(400,'Invalid target URI');
   const state=urlToken();const nonce=urlToken();const now=Math.floor(Date.now()/1000);
-  await env.DB.prepare('INSERT INTO oidc_states(state,nonce,deployment_id,created_at,expires_at) VALUES(?,?,?,?,?)').bind(state,nonce,deployment.id,now,now+600).run();
-  const redirect=new URL(deployment.auth_url);
+  const storageTarget=fields.lti_storage_target||null;
+  if(storageTarget&&!/^[A-Za-z0-9_-]{1,100}$/.test(storageTarget))return error(400,'Invalid platform storage target');
+  const redirect=safeExternalUrl(deployment.auth_url,env);
+  await env.DB.prepare('INSERT INTO oidc_states(state,nonce,deployment_id,created_at,expires_at,storage_target) VALUES(?,?,?,?,?,?)').bind(state,nonce,deployment.id,now,now+600,storageTarget).run();
   redirect.searchParams.set('scope','openid');redirect.searchParams.set('response_type','id_token');redirect.searchParams.set('response_mode','form_post');
   redirect.searchParams.set('prompt','none');redirect.searchParams.set('client_id',deployment.client_id);
   redirect.searchParams.set('redirect_uri',new URL('/lti/launch',env.PUBLIC_BASE_URL).toString());
   redirect.searchParams.set('state',state);redirect.searchParams.set('nonce',nonce);
   if(fields.login_hint)redirect.searchParams.set('login_hint',fields.login_hint);
   if(fields.lti_message_hint)redirect.searchParams.set('lti_message_hint',fields.lti_message_hint);
+  if(storageTarget){
+    const proof=await hmac(env.SESSION_SECRET,'platform-storage-proof',state);
+    return storagePage('put',storageTarget,redirect.origin,state,proof,redirect.toString());
+  }
   if(env.REQUIRE_BROWSER_STATE==='1'||env.RESTRICTED_PILOT==='1'){
     return response('',302,'text/plain',{'Location':redirect.toString(),'Set-Cookie':`bridge_oidc_${state}=${await hmac(env.SESSION_SECRET,'browser-state',state)}; HttpOnly; Secure; SameSite=None; Path=/lti/launch; Max-Age=600`});
   }
   return Response.redirect(redirect.toString(),302);
 }
-async function verifyLaunch(req:Request,env:Env) {
-  const form=await parseForm(req);const state=form.state,idToken=form.id_token;
-  if(!state||!idToken)throw new Error('Missing state/token');
-  if(env.REQUIRE_BROWSER_STATE==='1'||env.RESTRICTED_PILOT==='1'){
+function storagePage(mode:'put'|'get',target:string,origin:string,state:string,proof='',redirect='',token=''):Response{
+  const attrs=Object.entries({mode,target,origin,key:'bridge:'+state,proof,redirect}).map(([k,v])=>' data-'+k+'="'+escapeHtml(v)+'"').join('');
+  const form=mode==='get'?'<form id="storage-form" method="post" action="/lti/launch"><input type="hidden" name="state" value="'+escapeHtml(state)+'"><input type="hidden" name="id_token" value="'+escapeHtml(token)+'"><input type="hidden" name="lti_storage_target" value="'+escapeHtml(target)+'"><input id="storage-proof" type="hidden" name="storage_proof"></form>':'';
+  return response(html('Verifying Canvas browser session','<div id="platform-storage"'+attrs+'><p id="storage-status" role="status">Checking secure browser storage…</p>'+form+'<noscript>JavaScript is required for an embedded Canvas launch. Open the activity in a full window.</noscript></div><script src="/static/platform-storage.js" defer></script>'));
+}
+type OidcState={nonce:string;deployment_id:string;expires_at:number;consumed_at:number|null;storage_target:string|null};
+async function verifyLaunch(req:Request,env:Env,form:Record<string,string>) {
+  const state=form.state,idToken=form.id_token;
+  if(!state||!idToken||idToken.length>100000||!/^[A-Za-z0-9_-]{32}$/.test(state))throw new Error('Missing state/token');
+  const stored=await env.DB.prepare('SELECT * FROM oidc_states WHERE state=?').bind(state).first<OidcState>();
+  if(!stored || stored.consumed_at!==null || stored.expires_at<Math.floor(Date.now()/1000))throw new Error('Expired or reused OIDC state');
+  if(stored.storage_target){
+    if(req.headers.get('origin')!==new URL(env.PUBLIC_BASE_URL).origin || form.lti_storage_target!==stored.storage_target || form.storage_proof!==await hmac(env.SESSION_SECRET,'platform-storage-proof',state))throw new Error('Browser state mismatch');
+  }else if(env.REQUIRE_BROWSER_STATE==='1'||env.RESTRICTED_PILOT==='1'){
     if(!/^[A-Za-z0-9_-]{32}$/.test(state))throw new Error('Browser state mismatch');
     const actual=req.headers.get('cookie')?.split(';').map(x=>x.trim()).find(x=>x.startsWith('bridge_oidc_'+state+'='))?.split('=')[1];
     if(!actual||actual!==await hmac(env.SESSION_SECRET,'browser-state',state))throw new Error('Browser state mismatch');
   }
-  const stored=await env.DB.prepare('SELECT * FROM oidc_states WHERE state=?').bind(state).first<{nonce:string;deployment_id:string;expires_at:number;consumed_at:number|null}>();
-  if(!stored || stored.consumed_at!==null || stored.expires_at<Math.floor(Date.now()/1000))throw new Error('Expired or reused OIDC state');
   const registration=await env.DB.prepare('SELECT * FROM deployments WHERE id=?').bind(stored.deployment_id).first<Registration>();
   if(!registration)throw new Error('Unknown deployment');
   const claims=await verifyPlatformJwt(idToken,registration,stored.nonce,isLocalDevelopment(env)) as Launch;
@@ -197,7 +217,7 @@ async function verifyLaunch(req:Request,env:Env) {
   if(!Array.isArray(claims[roleClaim]) || !claims[roleClaim].every((r:unknown)=>typeof r==='string'))throw new Error('Missing or invalid LTI roles');
   const change=await env.DB.prepare('UPDATE oidc_states SET consumed_at=? WHERE state=? AND consumed_at IS NULL AND expires_at>=?').bind(Math.floor(Date.now()/1000),state,Math.floor(Date.now()/1000)).run();
   if(change.meta.changes!==1)throw new Error('Replayed LTI state');
-  return {claims,registration:actualRegistration,token:idToken};
+  return {claims,registration:actualRegistration,token:idToken,usedStorage:!!stored.storage_target};
 }
 function getLinkId(claims:Launch):string | null {
   const custom=claims[LTI+'custom'];
@@ -491,7 +511,7 @@ async function handleResource(env:Env,claims:Launch,reg:Registration,token:strin
   }
   return response('',303,'text/plain',{'Location':target});
 }
-async function handleDeepLink(req:Request,env:Env,claims:Launch,reg:Registration):Promise<Response>{
+async function handleDeepLink(req:Request,env:Env,claims:Launch,reg:Registration,usedStorage=false):Promise<Response>{
   if(!instructor(claims,env))return error(403,'Instructor role required');
   const course=contextId(claims),user=String(claims.sub),settings=claims[deepClaim];
   if(!settings || typeof settings.deep_link_return_url!=='string')return error(400,'Missing deep linking settings');
@@ -508,7 +528,7 @@ async function handleDeepLink(req:Request,env:Env,claims:Launch,reg:Registration
   url.searchParams.set('return',settings.deep_link_return_url);
   url.searchParams.set('data',returnData);
   url.searchParams.set('deep_challenge',challenge);
-  const resume=await makeInstructorTicket(env,user,course,reg.id,url.pathname+url.search);
+  const resume=await makeInstructorTicket(env,user,course,reg.id,url.pathname+url.search)+(usedStorage?'&interactive=1':'');
   return response(html('Configure a Canvas link',`<p>Open the Canvas link builder in a new tab to avoid third-party cookie restrictions.</p><a href="${escapeHtml(resume)}" target="_blank" rel="noopener">Create link</a>`),200,'text/html; charset=utf-8',{'Set-Cookie':cookie});
 }
 function launchFailure(stage:string,err:unknown,status:number):Response {
@@ -528,10 +548,22 @@ function launchFailure(stage:string,err:unknown,status:number):Response {
 }
 async function launch(req:Request,env:Env):Promise<Response>{
   let parsed;
-  try{parsed=await verifyLaunch(req,env);}catch(err){return launchFailure('verification',err,403);}
-  const {claims,registration:reg,token}=parsed;
+  try{
+    const form=await parseForm(req);
+    if(!form.storage_proof && form.lti_storage_target && /^[A-Za-z0-9_-]{32}$/.test(form.state||'') && form.id_token && form.id_token.length<=100000){
+      const state=await env.DB.prepare('SELECT * FROM oidc_states WHERE state=?').bind(form.state).first<OidcState>();
+      if(state?.storage_target===form.lti_storage_target && state.consumed_at===null && state.expires_at>=Math.floor(Date.now()/1000)){
+        const reg=await env.DB.prepare('SELECT * FROM deployments WHERE id=?').bind(state.deployment_id).first<Registration>();
+        if(!reg)throw Error('Unknown deployment');
+        return storagePage('get',state.storage_target,safeExternalUrl(reg.auth_url,env).origin,form.state,'','',form.id_token);
+      }
+      throw Error('Browser state mismatch');
+    }
+    parsed=await verifyLaunch(req,env,form);
+  }catch(err){return launchFailure('verification',err,403);}
+  const {claims,registration:reg,token,usedStorage}=parsed;
   try {
-    if(claims[messageClaim]==='LtiDeepLinkingRequest')return await handleDeepLink(req,env,claims,reg);
+    if(claims[messageClaim]==='LtiDeepLinkingRequest')return await handleDeepLink(req,env,claims,reg,usedStorage);
     if(instructor(claims,env)){
       const course=contextId(claims),user=String(claims.sub),at=new Date().toISOString();
       await env.DB.prepare('INSERT INTO instructors(deployment_id,course_id,user_id,last_verified_at) VALUES(?,?,?,?) ON CONFLICT(deployment_id,course_id,user_id) DO UPDATE SET last_verified_at=excluded.last_verified_at').bind(reg.id,course,user,at).run();
@@ -545,7 +577,7 @@ async function launch(req:Request,env:Env):Promise<Response>{
     if(!instructor(claims,env))return error(403,'No configured student resource link');
     const course=contextId(claims);const cookie=await sessionCookie(env,String(claims.sub),course,reg.id);
     const nextPath=`/instructor?course=${encodeURIComponent(course)}&deployment=${encodeURIComponent(reg.id)}`;
-    const resume=await makeInstructorTicket(env,String(claims.sub),course,reg.id,nextPath);
+    const resume=await makeInstructorTicket(env,String(claims.sub),course,reg.id,nextPath)+(usedStorage?'&interactive=1':'');
     return response(html('Instructor dashboard',`<p>Open the dashboard in a new tab to avoid Canvas iframe cookie restrictions.</p><a href="${escapeHtml(resume)}" target="_blank" rel="noopener">Open course dashboard</a>`),200,'text/html; charset=utf-8',{'Set-Cookie':cookie});
   }catch(err){return launchFailure('resource_or_deep_link',err,500);}
 }
@@ -910,11 +942,12 @@ export default {
       if(path==='/health')return response(JSON.stringify({status:'ok'}),200,'application/json');
       if(path==='/lti/config.json'&&req.method==='GET')return response(JSON.stringify(canvasDeveloperKey(env.PUBLIC_BASE_URL)),200,'application/json');
       if(env.RESTRICTED_PILOT==='1' && ['/instructor/arrival','/api/arrival','/instructor/live','/lti/live-code'].includes(path))return error(403,'Feature disabled in restricted pilot');
+      if(path==='/static/platform-storage.js'&&req.method==='GET')return response(platformStorageScript,200,'text/javascript; charset=utf-8');
       if(path==='/static/dashboard.js'&&req.method==='GET')return response(dashboardScript,200,'text/javascript; charset=utf-8');
       if(path==='/lti/jwks')return env.TOOL_PRIVATE_JWK?response(JSON.stringify({keys:[publicJwk(env.TOOL_PRIVATE_JWK)]}),200,'application/json'):error(503,'Signing key unavailable');
       if(path==='/lti/login'&&['GET','POST'].includes(req.method))return await login(req,env);
       if(path==='/lti/launch'&&req.method==='POST')return launch(req,env);
-      if(path==='/instructor/continue'&&req.method==='GET')return continueInstructor(req,env);
+      if(path==='/instructor/continue'&&['GET','POST'].includes(req.method))return continueInstructor(req,env);
       if(path==='/instructor'&&req.method==='GET')return dashboard(req,env);
       if(path==='/instructor/sections'&&['GET','POST'].includes(req.method))return manageSections(req,env);
       if(path==='/instructor/create'&&['GET','POST'].includes(req.method))return createLink(req,env);

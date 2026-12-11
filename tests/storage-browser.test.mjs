@@ -1,0 +1,72 @@
+import {test,before,after} from 'node:test';
+import assert from 'node:assert/strict';
+import {chromium,webkit} from 'playwright';
+const site='http://127.0.0.1:8790';
+const engines=[['Chromium',chromium],['WebKit',webkit]];
+before(async()=>{for(let i=0;i<80;i++){try{if((await fetch(site)).ok&&(await fetch('http://localhost:8787/health')).ok)return;}catch{}await new Promise(r=>setTimeout(r,250));}throw Error('listeners unavailable');});
+for(const [name,engine] of engines){
+ test(name+' cross-site storage launches without OIDC cookies and supports concurrent launches',async()=>{
+  const browser=await engine.launch();try{
+   const context=await browser.newContext();
+   // Explicitly remove all cookies from tool requests: success cannot be attributed to browser cookie settings.
+   await context.route('http://localhost:8787/**',async route=>{const headers={...route.request().headers()};delete headers.cookie;await route.continue({headers});});
+   const results=await Promise.all(['embed-one','embed-two'].map(async user=>{
+    const page=await context.newPage();await page.goto(site+'/?user='+user);
+    const frame=page.frameLocator('iframe[name=activity]');
+    await frame.getByRole('heading',{name:'External activity opened'}).waitFor({timeout:15000});
+    const url=new URL(page.frames().find(f=>f.name()==='activity').url());
+    assert.match(url.searchParams.get('user'),/^U_/);assert.match(url.searchParams.get('section'),/^S_/);
+    return url.searchParams.get('user');
+   }));
+   assert.notEqual(results[0],results[1]);
+  }finally{await browser.close();}
+ });
+ test(name+' embedded Deep Linking opens an authenticated top-level builder and returns',async()=>{
+  const browser=await engine.launch();try{
+   const context=await browser.newContext();
+   const page=await context.newPage();await page.goto(site+'/?kind=deep');
+   const link=page.frameLocator('iframe[name=activity]').getByRole('link',{name:'Create link'});
+   const [builder]=await Promise.all([page.waitForEvent('popup'),link.click()]);
+   await builder.getByRole('button',{name:'Continue to instructor tools'}).click();
+   await builder.getByRole('link',{name:'Open instructor tools'}).click();
+   await builder.getByLabel('Activity name').fill('Embedded browser pilot',{timeout:10000});
+   await builder.getByLabel('Destination URL').fill('http://localhost:8788/activity');
+   await builder.getByRole('button',{name:'Save and return to Canvas'}).click();
+   await builder.getByRole('button',{name:'Return link to Canvas'}).click();
+   await builder.getByRole('heading',{name:'Link inserted into simulated Canvas'}).waitFor();
+  }finally{await browser.close();}
+ });
+}
+test('storage denial, timeout, wrong response id/key and invalid proof fail closed',async()=>{
+ const browser=await chromium.launch();try{
+  const context=await browser.newContext();
+  await Promise.all(['deny','timeout','bad-id','bad-key','bad-proof','wrong-source','wrong-origin'].map(async mode=>{
+    const page=await context.newPage();await page.goto(site+'/?mode='+mode);
+    const frame=page.frameLocator('iframe[name=activity]');
+    await frame.getByText(mode==='bad-proof'?'Canvas launch unsuccessful':'Canvas browser storage is unavailable',{exact:false}).first().waitFor({timeout:12000});
+    assert.equal(await frame.getByRole('heading',{name:'External activity opened'}).count(),0);
+  }));
+ }finally{await browser.close();}
+});
+
+test('a captured platform proof cannot be submitted cross-origin or replayed',async()=>{
+ const browser=await chromium.launch();try{
+  const context=await browser.newContext();
+  const page=await context.newPage();
+  let captured;
+  await context.route('http://localhost:8787/lti/launch',async route=>{
+    const body=route.request().postData();
+    if(body&&new URLSearchParams(body).get('storage_proof')){
+      captured=body;
+      const attack=await fetch('http://localhost:8787/lti/launch',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded',Origin:'https://untrusted.invalid'},body,redirect:'manual'});
+      assert.equal(attack.status,403);
+    }
+    await route.continue();
+  });
+  await page.goto(site+'/?user=embedded-replay');
+  await page.frameLocator('iframe[name=activity]').getByRole('heading',{name:'External activity opened'}).waitFor({timeout:15000});
+  assert.ok(captured);
+  const replay=await fetch('http://localhost:8787/lti/launch',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded',Origin:'http://localhost:8787'},body:captured,redirect:'manual'});
+  assert.equal(replay.status,403);
+ }finally{await browser.close();}
+});
