@@ -1,10 +1,11 @@
 import { LTI, INSTRUCTOR, ADMIN, randomId, urlToken, pseudonym, fingerprint, verifyPlatformJwt, signDeepLink, publicJwk, hmac } from './crypto.ts';
 import { buildDestination, allowedDestination, escapeHtml, DEFAULT_PARAMS, validateForwardNames, validateFixedParams, parseFixedParameters, type OutboundName } from './links.ts';
-import { isLocalDevelopment, validatedDeepLinkReturn } from './policy.ts';
+import { isLocalDevelopment, safeExternalUrl, validatedDeepLinkReturn } from './policy.ts';
 import { runRetention } from './retention.ts';
 import { dashboardScript } from './dashboard-script.ts';
 import { lookupCanvasSections } from './canvas.ts';
 import { canvasDeveloperKey, signedSectionIds } from './canvas-config.ts';
+import { platformStorageScript } from './platform-storage.ts';
 import { isGenerationMode, generationModeLabel, type GenerationMode } from './generation-policy.ts';
 import { recordVerifiedLaunch, finalizeVerifiedLaunch } from './launch-recording.ts';
 import { createLiveSession, getOpenLiveSession, getLatestLiveSession, admittedToSession, admitStudent, closeLiveSession, type LiveSession } from './live-sessions.ts';
@@ -153,29 +154,43 @@ async function login(req:Request,env:Env):Promise<Response>{
   let targetUrl:URL;try{targetUrl=new URL(target);}catch{return error(400,'Invalid target URI');}
   if(targetUrl.toString()!==new URL('/lti/launch',env.PUBLIC_BASE_URL).toString())return error(400,'Invalid target URI');
   const state=urlToken();const nonce=urlToken();const now=Math.floor(Date.now()/1000);
-  await env.DB.prepare('INSERT INTO oidc_states(state,nonce,deployment_id,created_at,expires_at) VALUES(?,?,?,?,?)').bind(state,nonce,deployment.id,now,now+600).run();
-  const redirect=new URL(deployment.auth_url);
+  const storageTarget=fields.lti_storage_target||null;
+  if(storageTarget&&!/^[A-Za-z0-9_-]{1,100}$/.test(storageTarget))return error(400,'Invalid platform storage target');
+  const redirect=safeExternalUrl(deployment.auth_url,env);
+  await env.DB.prepare('INSERT INTO oidc_states(state,nonce,deployment_id,created_at,expires_at,storage_target) VALUES(?,?,?,?,?,?)').bind(state,nonce,deployment.id,now,now+600,storageTarget).run();
   redirect.searchParams.set('scope','openid');redirect.searchParams.set('response_type','id_token');redirect.searchParams.set('response_mode','form_post');
   redirect.searchParams.set('prompt','none');redirect.searchParams.set('client_id',deployment.client_id);
   redirect.searchParams.set('redirect_uri',new URL('/lti/launch',env.PUBLIC_BASE_URL).toString());
   redirect.searchParams.set('state',state);redirect.searchParams.set('nonce',nonce);
   if(fields.login_hint)redirect.searchParams.set('login_hint',fields.login_hint);
   if(fields.lti_message_hint)redirect.searchParams.set('lti_message_hint',fields.lti_message_hint);
+  if(storageTarget){
+    const proof=await hmac(env.SESSION_SECRET,'platform-storage-proof',state);
+    return storagePage('put',storageTarget,redirect.origin,state,proof,redirect.toString());
+  }
   if(env.REQUIRE_BROWSER_STATE==='1'||env.RESTRICTED_PILOT==='1'){
     return response('',302,'text/plain',{'Location':redirect.toString(),'Set-Cookie':`bridge_oidc_${state}=${await hmac(env.SESSION_SECRET,'browser-state',state)}; HttpOnly; Secure; SameSite=None; Path=/lti/launch; Max-Age=600`});
   }
   return Response.redirect(redirect.toString(),302);
 }
-async function verifyLaunch(req:Request,env:Env) {
-  const form=await parseForm(req);const state=form.state,idToken=form.id_token;
-  if(!state||!idToken)throw new Error('Missing state/token');
-  if(env.REQUIRE_BROWSER_STATE==='1'||env.RESTRICTED_PILOT==='1'){
+function storagePage(mode:'put'|'get',target:string,origin:string,state:string,proof='',redirect='',token=''):Response{
+  const attrs=Object.entries({mode,target,origin,key:'bridge:'+state,proof,redirect}).map(([k,v])=>' data-'+k+'="'+escapeHtml(v)+'"').join('');
+  const form=mode==='get'?'<form id="storage-form" method="post" action="/lti/launch"><input type="hidden" name="state" value="'+escapeHtml(state)+'"><input type="hidden" name="id_token" value="'+escapeHtml(token)+'"><input type="hidden" name="lti_storage_target" value="'+escapeHtml(target)+'"><input id="storage-proof" type="hidden" name="storage_proof"></form>':'';
+  return response(html('Verifying Canvas browser session','<div id="platform-storage"'+attrs+'><p id="storage-status" role="status">Checking secure browser storage…</p>'+form+'<noscript>JavaScript is required for an embedded Canvas launch. Open the activity in a full window.</noscript></div><script src="/static/platform-storage.js" defer></script>'));
+}
+type OidcState={nonce:string;deployment_id:string;expires_at:number;consumed_at:number|null;storage_target:string|null};
+async function verifyLaunch(req:Request,env:Env,form:Record<string,string>) {
+  const state=form.state,idToken=form.id_token;
+  if(!state||!idToken||idToken.length>100000||!/^[A-Za-z0-9_-]{32}$/.test(state))throw new Error('Missing state/token');
+  const stored=await env.DB.prepare('SELECT * FROM oidc_states WHERE state=?').bind(state).first<OidcState>();
+  if(!stored || stored.consumed_at!==null || stored.expires_at<Math.floor(Date.now()/1000))throw new Error('Expired or reused OIDC state');
+  if(stored.storage_target){
+    if(form.lti_storage_target!==stored.storage_target || form.storage_proof!==await hmac(env.SESSION_SECRET,'platform-storage-proof',state))throw new Error('Browser state mismatch');
+  }else if(env.REQUIRE_BROWSER_STATE==='1'||env.RESTRICTED_PILOT==='1'){
     if(!/^[A-Za-z0-9_-]{32}$/.test(state))throw new Error('Browser state mismatch');
     const actual=req.headers.get('cookie')?.split(';').map(x=>x.trim()).find(x=>x.startsWith('bridge_oidc_'+state+'='))?.split('=')[1];
     if(!actual||actual!==await hmac(env.SESSION_SECRET,'browser-state',state))throw new Error('Browser state mismatch');
   }
-  const stored=await env.DB.prepare('SELECT * FROM oidc_states WHERE state=?').bind(state).first<{nonce:string;deployment_id:string;expires_at:number;consumed_at:number|null}>();
-  if(!stored || stored.consumed_at!==null || stored.expires_at<Math.floor(Date.now()/1000))throw new Error('Expired or reused OIDC state');
   const registration=await env.DB.prepare('SELECT * FROM deployments WHERE id=?').bind(stored.deployment_id).first<Registration>();
   if(!registration)throw new Error('Unknown deployment');
   const claims=await verifyPlatformJwt(idToken,registration,stored.nonce,isLocalDevelopment(env)) as Launch;
@@ -528,7 +543,19 @@ function launchFailure(stage:string,err:unknown,status:number):Response {
 }
 async function launch(req:Request,env:Env):Promise<Response>{
   let parsed;
-  try{parsed=await verifyLaunch(req,env);}catch(err){return launchFailure('verification',err,403);}
+  try{
+    const form=await parseForm(req);
+    if(!form.storage_proof && form.lti_storage_target && /^[A-Za-z0-9_-]{32}$/.test(form.state||'') && form.id_token && form.id_token.length<=100000){
+      const state=await env.DB.prepare('SELECT * FROM oidc_states WHERE state=?').bind(form.state).first<OidcState>();
+      if(state?.storage_target===form.lti_storage_target && state.consumed_at===null && state.expires_at>=Math.floor(Date.now()/1000)){
+        const reg=await env.DB.prepare('SELECT * FROM deployments WHERE id=?').bind(state.deployment_id).first<Registration>();
+        if(!reg)throw Error('Unknown deployment');
+        return storagePage('get',state.storage_target,safeExternalUrl(reg.auth_url,env).origin,form.state,'','',form.id_token);
+      }
+      throw Error('Browser state mismatch');
+    }
+    parsed=await verifyLaunch(req,env,form);
+  }catch(err){return launchFailure('verification',err,403);}
   const {claims,registration:reg,token}=parsed;
   try {
     if(claims[messageClaim]==='LtiDeepLinkingRequest')return await handleDeepLink(req,env,claims,reg);
@@ -910,6 +937,7 @@ export default {
       if(path==='/health')return response(JSON.stringify({status:'ok'}),200,'application/json');
       if(path==='/lti/config.json'&&req.method==='GET')return response(JSON.stringify(canvasDeveloperKey(env.PUBLIC_BASE_URL)),200,'application/json');
       if(env.RESTRICTED_PILOT==='1' && ['/instructor/arrival','/api/arrival','/instructor/live','/lti/live-code'].includes(path))return error(403,'Feature disabled in restricted pilot');
+      if(path==='/static/platform-storage.js'&&req.method==='GET')return response(platformStorageScript,200,'text/javascript; charset=utf-8');
       if(path==='/static/dashboard.js'&&req.method==='GET')return response(dashboardScript,200,'text/javascript; charset=utf-8');
       if(path==='/lti/jwks')return env.TOOL_PRIVATE_JWK?response(JSON.stringify({keys:[publicJwk(env.TOOL_PRIVATE_JWK)]}),200,'application/json'):error(503,'Signing key unavailable');
       if(path==='/lti/login'&&['GET','POST'].includes(req.method))return await login(req,env);
