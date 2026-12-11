@@ -4,6 +4,7 @@ import { isLocalDevelopment, validatedDeepLinkReturn } from './policy.ts';
 import { runRetention } from './retention.ts';
 import { dashboardScript } from './dashboard-script.ts';
 import { lookupCanvasSections } from './canvas.ts';
+import { canvasDeveloperKey, signedSectionIds } from './canvas-config.ts';
 import { isGenerationMode, generationModeLabel, type GenerationMode } from './generation-policy.ts';
 import { recordVerifiedLaunch, finalizeVerifiedLaunch } from './launch-recording.ts';
 import { createLiveSession, getOpenLiveSession, getLatestLiveSession, admittedToSession, admitStudent, closeLiveSession, type LiveSession } from './live-sessions.ts';
@@ -12,6 +13,7 @@ interface Env {
   DB: D1Database; HMAC_KEY_V1: string; HMAC_KEY_V2?: string; HMAC_ACTIVE_VERSION?: string; SESSION_SECRET: string;
   TOOL_PRIVATE_JWK?: string; PUBLIC_BASE_URL: string; SESSION_TTL_SECONDS?: string; CANVAS_ALLOWED_ORIGINS?: string;
   DESTINATION_ALLOWLIST?: string; ENABLE_LOCAL_HTTP?: string; CANVAS_API_TOKENS?: string;
+  RESTRICTED_PILOT?: string; REQUIRE_BROWSER_STATE?: string;
   RETENTION_ENABLED?: string; RETENTION_LAUNCH_DAYS?: string; RETENTION_IDENTITY_DAYS?: string; RETENTION_AUDIT_DAYS?: string;
 }
 type Registration = {id:string;institution:string;issuer:string;client_id:string;deployment_id:string;auth_url:string;jwks_url:string;deep_link_return_origins?:string|null;canvas_api_origin?:string|null};
@@ -26,7 +28,8 @@ const deepClaim = 'https://purl.imsglobal.org/spec/lti-dl/claim/deep_linking_set
 const cookieName='bridge_session';
 const securityHeaders: Record<string,string> = {
   'X-Content-Type-Options':'nosniff',
-  'Referrer-Policy':'no-referrer',
+  // Origin-only referrers preserve same-origin browser POST Origin headers without disclosing paths, tickets or query data.
+  'Referrer-Policy':'strict-origin',
   'Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
   'Cache-Control':'no-store',
 };
@@ -56,7 +59,7 @@ function response(body:string, status=200, type='text/html; charset=utf-8', head
   return new Response(body,{status,headers:{...securityHeaders,'Content-Type':type,...headers}});
 }
 function error(status:number, message:string) { return response(`<h1>${status}</h1><p>${escapeHtml(message)}</p>`,status); }
-function html(title:string,body:string) {return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title><style>body{font:16px system-ui;max-width:1100px;margin:3rem auto;padding:0 1rem;color:#182234}nav{display:flex;gap:1rem;margin:1rem 0}a{color:#2451a0}input,select,button{padding:.55rem;margin:.3rem}.field-help{margin:.1rem .3rem .85rem;color:#45546a;max-width:70ch;font-size:.92rem;line-height:1.45}.field-row{margin:.8rem 0;padding:.6rem;border-left:3px solid #cad3df}textarea{display:block;max-width:100%;width:34rem;padding:.5rem}h2{margin-top:1.7rem}label{font-weight:500}table{border-collapse:collapse;width:100%}td,th{padding:.6rem;border-bottom:1px solid #ddd;text-align:left}label{display:block;margin:.4rem}section{padding:1rem;background:#f5f7fb;margin:1rem 0;border-radius:.4rem}</style><h1>${escapeHtml(title)}</h1>${body}</html>`;}
+function html(title:string,body:string) {return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title><style>body{font:16px system-ui;max-width:1100px;margin:3rem auto;padding:0 1rem;color:#182234}nav{display:flex;flex-wrap:wrap;gap:1rem;margin:1rem 0}input,select,textarea{max-width:100%;box-sizing:border-box}a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px solid #2451a0;outline-offset:3px}a{color:#2451a0}input,select,button{padding:.55rem;margin:.3rem}.field-help{margin:.1rem .3rem .85rem;color:#45546a;max-width:70ch;font-size:.92rem;line-height:1.45}.field-row{margin:.8rem 0;padding:.6rem;border-left:3px solid #cad3df}textarea{display:block;max-width:100%;width:34rem;padding:.5rem}h2{margin-top:1.7rem}label{font-weight:500}table{border-collapse:collapse;width:100%}td,th{padding:.6rem;border-bottom:1px solid #ddd;text-align:left}label{display:block;margin:.4rem}section{padding:1rem;background:#f5f7fb;margin:1rem 0;border-radius:.4rem}</style><main><h1>${escapeHtml(title)}</h1>${body}</main></html>`;}
 function timeCell(value:unknown):string {
   const stamp=String(value??'');
   if(!stamp)return '—';
@@ -76,7 +79,7 @@ async function registration(env:Env,issuer:string,clientId:string):Promise<Regis
     throw new Error('Conflicting platform registrations for shared issuer/client');
   return registrations[0];
 }
-function instructor(claims:Launch):boolean {const roles=claims[roleClaim];const teachingAssistant='http://purl.imsglobal.org/vocab/lis/v2/membership#TeachingAssistant';return Array.isArray(roles) && roles.some((r:string)=>r===INSTRUCTOR || r===ADMIN || r===teachingAssistant);}
+function instructor(claims:Launch,env:Env):boolean {const roles=claims[roleClaim];const teachingAssistant='http://purl.imsglobal.org/vocab/lis/v2/membership#TeachingAssistant';return Array.isArray(roles) && roles.some((r:string)=>r===INSTRUCTOR || (env.RESTRICTED_PILOT!=='1' && (r===ADMIN || r===teachingAssistant)));}
 // Historical links pin their key version; a new active key only affects newly
 // created courses. Existing course links retain their original version.
 function activeKeyVersion(env:Env):string {
@@ -158,16 +161,27 @@ async function login(req:Request,env:Env):Promise<Response>{
   redirect.searchParams.set('state',state);redirect.searchParams.set('nonce',nonce);
   if(fields.login_hint)redirect.searchParams.set('login_hint',fields.login_hint);
   if(fields.lti_message_hint)redirect.searchParams.set('lti_message_hint',fields.lti_message_hint);
+  if(env.REQUIRE_BROWSER_STATE==='1'||env.RESTRICTED_PILOT==='1'){
+    return response('',302,'text/plain',{'Location':redirect.toString(),'Set-Cookie':`bridge_oidc_${state}=${await hmac(env.SESSION_SECRET,'browser-state',state)}; HttpOnly; Secure; SameSite=None; Path=/lti/launch; Max-Age=600`});
+  }
   return Response.redirect(redirect.toString(),302);
 }
 async function verifyLaunch(req:Request,env:Env) {
   const form=await parseForm(req);const state=form.state,idToken=form.id_token;
   if(!state||!idToken)throw new Error('Missing state/token');
+  if(env.REQUIRE_BROWSER_STATE==='1'||env.RESTRICTED_PILOT==='1'){
+    if(!/^[A-Za-z0-9_-]{32}$/.test(state))throw new Error('Browser state mismatch');
+    const actual=req.headers.get('cookie')?.split(';').map(x=>x.trim()).find(x=>x.startsWith('bridge_oidc_'+state+'='))?.split('=')[1];
+    if(!actual||actual!==await hmac(env.SESSION_SECRET,'browser-state',state))throw new Error('Browser state mismatch');
+  }
   const stored=await env.DB.prepare('SELECT * FROM oidc_states WHERE state=?').bind(state).first<{nonce:string;deployment_id:string;expires_at:number;consumed_at:number|null}>();
   if(!stored || stored.consumed_at!==null || stored.expires_at<Math.floor(Date.now()/1000))throw new Error('Expired or reused OIDC state');
   const registration=await env.DB.prepare('SELECT * FROM deployments WHERE id=?').bind(stored.deployment_id).first<Registration>();
   if(!registration)throw new Error('Unknown deployment');
   const claims=await verifyPlatformJwt(idToken,registration,stored.nonce,isLocalDevelopment(env)) as Launch;
+  if(typeof claims.sub!=='string'||!claims.sub)throw new Error('Invalid subject');
+  const signedTarget=claims[LTI+'target_link_uri'];
+  if((env.RESTRICTED_PILOT==='1'||signedTarget!==undefined) && signedTarget!==new URL('/lti/launch',env.PUBLIC_BASE_URL).toString())throw new Error('Signed target mismatch');
   // Multiple LTI deployments can share the same issuer and client ID.
   // Resolve the actual deployment from the *verified* signed claim rather than
   // selecting whichever registration SQLite happened to return at OIDC start.
@@ -353,6 +367,7 @@ async function manageLiveSessions(req:Request,env:Env):Promise<Response>{
 
 async function handleResource(env:Env,claims:Launch,reg:Registration,token:string):Promise<Response>{
   const course=contextId(claims),resource=resourceId(claims),user=String(claims.sub);
+  if(env.RESTRICTED_PILOT==='1' && !instructor(claims,env) && !claims[roleClaim]?.includes('http://purl.imsglobal.org/vocab/lis/v2/membership#Learner'))return error(403,'Course learner or instructor role required');
   const configured=getLinkId(claims);
   const bound=await env.DB.prepare('SELECT link_id FROM link_resources WHERE deployment_id=? AND course_id=? AND resource_link_id=?').bind(reg.id,course,resource).first<{link_id:string}>();
   // A previously bound Canvas placement is authoritative. A signed custom
@@ -378,7 +393,17 @@ async function handleResource(env:Env,claims:Launch,reg:Registration,token:strin
   const userCode=await pseudonym(secret,'U',version,...base,link.user_scope,...userParts);
   const participationCode=link.forward_participation
     ?await pseudonym(secret,'P',version,...base,course,link.id,user):undefined;
-  if(link.forward_section || link.section_required)await refreshCanvasMembership(env,reg,course,user);
+  if(env.RESTRICTED_PILOT==='1' && (link.user_scope==='global'||link.live_code_required||link.generation_mode==='once_per_student'||Object.keys(JSON.parse(link.fixed_params_json||'{}')).length))return error(403,'Activity settings are outside the restricted pilot');
+  if(link.forward_section || link.section_required){
+    const sections=signedSectionIds(claims[LTI+'custom']?.bridge_section_ids);
+    if(sections!==null){
+      await env.DB.batch([
+        env.DB.prepare("DELETE FROM section_memberships WHERE deployment_id=? AND course_id=? AND user_id=? AND source='canvas'").bind(reg.id,course,user),
+        ...sections.map(id=>env.DB.prepare("INSERT OR IGNORE INTO section_memberships(deployment_id,course_id,user_id,section_id,source) VALUES(?,?,?,?,'canvas')").bind(reg.id,course,user,id))
+      ]);
+    }else if(env.RESTRICTED_PILOT!=='1')await refreshCanvasMembership(env,reg,course,user);
+    else await env.DB.prepare("DELETE FROM section_memberships WHERE deployment_id=? AND course_id=? AND user_id=? AND source='canvas'").bind(reg.id,course,user).run();
+  }
   const membership=await env.DB.prepare("SELECT section_id FROM section_memberships WHERE deployment_id=? AND course_id=? AND user_id=? ORDER BY CASE source WHEN 'instructor' THEN 0 ELSE 1 END, section_id LIMIT 1").bind(reg.id,course,user).first<{section_id:string}>();
   const sectionCode=membership?await pseudonym(secret,'S',version,...base,membership.section_id):null;
   if(link.section_required && !sectionCode)return error(409,'Section membership unresolved');
@@ -416,8 +441,8 @@ async function handleResource(env:Env,claims:Launch,reg:Registration,token:strin
     institution: reg.institution,
     courseId: course,
     canvasUserId: user,
-    fullName: typeof claims.name==='string'?claims.name:null,
-    email: typeof claims.email==='string'?claims.email:null,
+    fullName: env.RESTRICTED_PILOT!=='1' && typeof claims.name==='string'?claims.name:null,
+    email: env.RESTRICTED_PILOT!=='1' && typeof claims.email==='string'?claims.email:null,
     linkId: link.id,
     userScope: String(link.user_scope),
     keyVersion: version,
@@ -467,7 +492,7 @@ async function handleResource(env:Env,claims:Launch,reg:Registration,token:strin
   return response('',303,'text/plain',{'Location':target});
 }
 async function handleDeepLink(req:Request,env:Env,claims:Launch,reg:Registration):Promise<Response>{
-  if(!instructor(claims))return error(403,'Instructor role required');
+  if(!instructor(claims,env))return error(403,'Instructor role required');
   const course=contextId(claims),user=String(claims.sub),settings=claims[deepClaim];
   if(!settings || typeof settings.deep_link_return_url!=='string')return error(400,'Missing deep linking settings');
   try{validatedDeepLinkReturn(settings.deep_link_return_url,reg,env);}catch{return error(403,'Platform Deep Linking return URL is not registered');}
@@ -486,13 +511,28 @@ async function handleDeepLink(req:Request,env:Env,claims:Launch,reg:Registration
   const resume=await makeInstructorTicket(env,user,course,reg.id,url.pathname+url.search);
   return response(html('Configure a Canvas link',`<p>Open the Canvas link builder in a new tab to avoid third-party cookie restrictions.</p><a href="${escapeHtml(resume)}" target="_blank" rel="noopener">Create link</a>`),200,'text/html; charset=utf-8',{'Set-Cookie':cookie});
 }
+function launchFailure(stage:string,err:unknown,status:number):Response {
+  const reference=randomId();
+  // Never log raw error text, JWTs, URLs, subjects, cookies or claims.
+  const messages:Record<string,string>={
+    'Missing state/token':'missing_state_or_token','Expired or reused OIDC state':'expired_or_replayed_state',
+    'Unknown deployment':'unknown_deployment','Deployment mismatch':'deployment_mismatch','Nonce mismatch':'nonce_mismatch',
+    'Browser state mismatch':'browser_state_missing_or_invalid','Signed target mismatch':'target_mismatch',
+    'Invalid subject':'invalid_subject','Invalid azp':'invalid_audience','Invalid issued-at':'invalid_issued_at'
+  };
+  const known=err instanceof Error?messages[err.message]:undefined;
+  const code=err && typeof err==='object' && 'code' in err ? String(err.code):'';
+  const safeJose=['ERR_JWT_EXPIRED','ERR_JWT_CLAIM_VALIDATION_FAILED','ERR_JWS_SIGNATURE_VERIFICATION_FAILED','ERR_JWKS_NO_MATCHING_KEY','ERR_JWKS_TIMEOUT'];
+  console.warn(JSON.stringify({event:'lti_failure',reference,stage,reason:known||(safeJose.includes(code)?code:'unclassified'),status}));
+  return response(html('Canvas launch unsuccessful','<p>Return to Canvas and reopen the activity. If this persists, contact the tool maintainer with reference <code>'+reference+'</code>.</p>'),status,'text/html; charset=utf-8',{'X-Bridge-Reference':reference});
+}
 async function launch(req:Request,env:Env):Promise<Response>{
   let parsed;
-  try{parsed=await verifyLaunch(req,env);}catch{return error(403,'Canvas could not verify this launch. Reopen the activity from Canvas or contact your instructor.');}
+  try{parsed=await verifyLaunch(req,env);}catch(err){return launchFailure('verification',err,403);}
   const {claims,registration:reg,token}=parsed;
   try {
     if(claims[messageClaim]==='LtiDeepLinkingRequest')return await handleDeepLink(req,env,claims,reg);
-    if(instructor(claims)){
+    if(instructor(claims,env)){
       const course=contextId(claims),user=String(claims.sub),at=new Date().toISOString();
       await env.DB.prepare('INSERT INTO instructors(deployment_id,course_id,user_id,last_verified_at) VALUES(?,?,?,?) ON CONFLICT(deployment_id,course_id,user_id) DO UPDATE SET last_verified_at=excluded.last_verified_at').bind(reg.id,course,user,at).run();
     }
@@ -502,12 +542,12 @@ async function launch(req:Request,env:Env):Promise<Response>{
         .bind(reg.id,course,resource).first();
       if(getLinkId(claims)||binding)return await handleResource(env,claims,reg,token);
     }
-    if(!instructor(claims))return error(403,'No configured student resource link');
+    if(!instructor(claims,env))return error(403,'No configured student resource link');
     const course=contextId(claims);const cookie=await sessionCookie(env,String(claims.sub),course,reg.id);
     const nextPath=`/instructor?course=${encodeURIComponent(course)}&deployment=${encodeURIComponent(reg.id)}`;
     const resume=await makeInstructorTicket(env,String(claims.sub),course,reg.id,nextPath);
     return response(html('Instructor dashboard',`<p>Open the dashboard in a new tab to avoid Canvas iframe cookie restrictions.</p><a href="${escapeHtml(resume)}" target="_blank" rel="noopener">Open course dashboard</a>`),200,'text/html; charset=utf-8',{'Set-Cookie':cookie});
-  }catch{return error(500,'This activity could not be opened. Contact your instructor and provide the time of the error.');}
+  }catch(err){return launchFailure('resource_or_deep_link',err,500);}
 }
 async function dashboard(req:Request,env:Env):Promise<Response>{
   const url=new URL(req.url),course=url.searchParams.get('course')||'',deploy=url.searchParams.get('deployment')||'';
@@ -809,6 +849,8 @@ async function createLink(req:Request,env:Env):Promise<Response>{
       // instructor-defined fixed field can spoof a bridge-managed identifier.
     }catch(e){return error(400,e instanceof Error?e.message:'Invalid outbound fields');}
     const scope=['global','course','activity'].includes(form.scope)?form.scope:'course';const id=randomId();
+    if(env.RESTRICTED_PILOT==='1' && (scope==='global'||form.live_code==='on'||generationMode==='once_per_student'||Object.keys(fixedParams).length))
+      return error(400,'Restricted pilot permits course/activity scopes and repeat visits only; fixed fields and live codes are disabled.');
     const existingVersion=await env.DB.prepare('SELECT key_version FROM links WHERE deployment_id=? AND course_id=? ORDER BY created_at LIMIT 1').bind(deploy,course).first<{key_version:string}>();
     const keyVersion=existingVersion?.key_version || activeKeyVersion(env);
     keyForVersion(env,keyVersion);
@@ -840,6 +882,7 @@ async function createLink(req:Request,env:Env):Promise<Response>{
   if(!returnUrl&&deepChallenge)return error(403,'Invalid Deep Linking context');
   const csrf=await hmac(env.SESSION_SECRET,'create',deploy,course,session.user,returnUrl,data,deepChallenge);
   const generationOptions=(['once_per_student','reuse_generation','new_each_time'] as GenerationMode[])
+    .filter(mode=>env.RESTRICTED_PILOT!=='1'||mode!=='once_per_student')
     .map(mode=>`<option value="${mode}" ${mode==='new_each_time'?'selected':''}>${generationModeLabel(mode)}</option>`).join('');
   const forwardedParameters:Record<string,{label:string;help:string}>={
     user:{label:'Student pseudonym',help:'A stable code for the student within the selected scope. It is not their Canvas ID.'},
@@ -855,7 +898,7 @@ async function createLink(req:Request,env:Env):Promise<Response>{
     const urlName=name==='course_code'?'course':name;
     return `<div class="field-row"><label><input type="checkbox" name="${name}" ${yes?'checked':''}> Include ${field.label}</label><label>URL parameter name <input name="param_${urlName}" maxlength="40" value="${urlName}"></label><p class="field-help">${field.help}</p></div>`;
   };
-  return response(html('Create external activity link',`<form method="post"><input type="hidden" name="course" value="${escapeHtml(course)}"><input type="hidden" name="deployment" value="${escapeHtml(deploy)}"><input type="hidden" name="return" value="${escapeHtml(returnUrl)}"><input type="hidden" name="data" value="${escapeHtml(data)}"><input type="hidden" name="deep_challenge" value="${escapeHtml(deepChallenge)}"><input type="hidden" name="csrf" value="${csrf}"><p>Set up how students open an external activity from Canvas. The bridge checks their Canvas launch, creates the selected pseudonymous identifiers, and sends them to an approved destination. Canvas continues to manage publishing, due dates, and assignment availability.</p><h2>1. Choose the activity</h2><label>Activity name <input name="title" required maxlength="120"></label><p class="field-help">Shown to instructors in the bridge dashboard; choose a name that distinguishes this activity from other links.</p><label>Destination URL <input name="destination" type="url" required size="70" placeholder="https://example.edu/activity"></label><p class="field-help">The complete HTTPS address students should open. The destination host must be on the institution’s approved list. The bridge appends the selected identifiers to this URL.</p><h2>2. Choose student identification and repeat-visit rules</h2><label>Student code scope <select name="scope"><option value="course">Within course (default)</option><option value="global">Global within deployment</option><option value="activity">Within activity</option></select></label><p class="field-help">Within course: the same student gets the same pseudonym across activities in this course. Within activity: different pseudonyms for different activities. Global within deployment: the same pseudonym across courses in this institution’s LTI deployment. No choice sends the student’s name or raw Canvas ID to the destination.</p><label>What happens when the same student opens this Canvas link again? <select name="generation_mode">${generationOptions}</select></label><p class="field-help">Once per student: only the first successful visit opens the destination. Reopen the same generation: later visits keep the same activity-attempt ID, but the destination must recognize it to restore progress. New generation each time: each visit starts with a new activity-attempt ID. Every successful visit also receives a unique launch ID. These rules apply separately to each Canvas placement.</p><h2>3. Optional live class code</h2><label><input type="checkbox" name="live_code"> Require a code for an instructor-managed live class session</label><p class="field-help">Students must enter a code from an open session before visiting the destination. After entering a valid code, students return to Canvas and open this activity again. Start and close sessions in Live sessions after saving this link. A shared code does not prove physical attendance.</p><h2>4. Choose which identifiers the destination receives</h2><p>These are pseudonymous identifiers added to the destination URL, not authentication credentials. Only enable fields the activity needs; the destination must not treat them as proof of identity. You can rename a field to match the destination's expected parameter name; names must be distinct and cannot reuse another reserved bridge field.</p>${checked('user',true)}${checked('course_code',true)}${checked('section',false)}${checked('link',true)}${checked('launch',true)}${checked('participation',false)}<h2>5. Optional fixed fields</h2><label>Additional fixed URL parameters (one name=value pair per line)<textarea name="fixed_params" rows="3" maxlength="3000" placeholder="study=pilot&#10;wave=1"></textarea></label><p class="field-help">These fields are sent with every launch of this activity. Do not include a password, authentication token, student identity, or other private data. Maximum 12 fields; fixed fields cannot override bridge identifiers.</p><label><input type="checkbox" name="section_required"> Block launch until the student’s section is resolved</label><p class="field-help">Requires Section pseudonym to be enabled above. If no section is available from Canvas or an instructor mapping, the student cannot open the activity.</p><button>Save ${returnUrl?'and return to Canvas':'activity link'}</button><p class="field-help">${returnUrl?'This sends the new activity link back to Canvas through the current Deep Linking request.':'This saves the activity in the bridge. It does not create a Canvas assignment; use the institution’s Canvas Deep Linking workflow to place the link in Canvas.'}</p></form>`));
+  return response(html('Create external activity link',`<form method="post"><input type="hidden" name="course" value="${escapeHtml(course)}"><input type="hidden" name="deployment" value="${escapeHtml(deploy)}"><input type="hidden" name="return" value="${escapeHtml(returnUrl)}"><input type="hidden" name="data" value="${escapeHtml(data)}"><input type="hidden" name="deep_challenge" value="${escapeHtml(deepChallenge)}"><input type="hidden" name="csrf" value="${csrf}"><p>Set up how students open an external activity from Canvas. The bridge checks their Canvas launch, creates the selected pseudonymous identifiers, and sends them to an approved destination. Canvas continues to manage publishing, due dates, and assignment availability.</p>${env.RESTRICTED_PILOT==='1'?'<p>Restricted synthetic pilot: repeat visits and course/activity scopes only. Live codes, fixed fields and destination callbacks are unavailable.</p>':''}<h2>1. Choose the activity</h2><label>Activity name <input name="title" required maxlength="120"></label><p class="field-help">Shown to instructors in the bridge dashboard; choose a name that distinguishes this activity from other links.</p><label>Destination URL <input name="destination" type="url" required size="70" placeholder="https://example.edu/activity"></label><p class="field-help">The complete HTTPS address students should open. The destination host must be on the institution’s approved list. The bridge appends the selected identifiers to this URL.</p><h2>2. Choose student identification and repeat-visit rules</h2><label>Student code scope <select name="scope"><option value="course">Within course (default)</option>${env.RESTRICTED_PILOT==='1'?'':'<option value="global">Global within deployment</option>'}<option value="activity">Within activity</option></select></label><p class="field-help">Within course: the same student gets the same pseudonym across activities in this course. Within activity: different pseudonyms for different activities. Global within deployment: the same pseudonym across courses in this institution’s LTI deployment. No choice sends the student’s name or raw Canvas ID to the destination.</p><label>What happens when the same student opens this Canvas link again? <select name="generation_mode">${generationOptions}</select></label><p class="field-help">Once per student: only the first successful visit opens the destination. Reopen the same generation: later visits keep the same activity-attempt ID, but the destination must recognize it to restore progress. New generation each time: each visit starts with a new activity-attempt ID. Every successful visit also receives a unique launch ID. These rules apply separately to each Canvas placement.</p><h2>3. Optional live class code</h2><label><input type="checkbox" name="live_code" ${env.RESTRICTED_PILOT==='1'?'disabled':''}> Require a code for an instructor-managed live class session</label><p class="field-help">Students must enter a code from an open session before visiting the destination. After entering a valid code, students return to Canvas and open this activity again. Start and close sessions in Live sessions after saving this link. A shared code does not prove physical attendance.</p><h2>4. Choose which identifiers the destination receives</h2><p>These are pseudonymous identifiers added to the destination URL, not authentication credentials. Only enable fields the activity needs; the destination must not treat them as proof of identity. You can rename a field to match the destination's expected parameter name; names must be distinct and cannot reuse another reserved bridge field.</p>${checked('user',true)}${checked('course_code',true)}${checked('section',false)}${checked('link',true)}${checked('launch',true)}${checked('participation',false)}<h2>5. Optional fixed fields</h2><label>Additional fixed URL parameters (one name=value pair per line)<textarea name="fixed_params" rows="3" maxlength="3000" ${env.RESTRICTED_PILOT==='1'?'disabled':''} placeholder="study=pilot&#10;wave=1"></textarea></label><p class="field-help">These fields are sent with every launch of this activity. Do not include a password, authentication token, student identity, or other private data. Maximum 12 fields; fixed fields cannot override bridge identifiers.</p><label><input type="checkbox" name="section_required"> Block launch until the student’s section is resolved</label><p class="field-help">Requires Section pseudonym to be enabled above. If no section is available from Canvas or an instructor mapping, the student cannot open the activity.</p><button>Save ${returnUrl?'and return to Canvas':'activity link'}</button><p class="field-help">${returnUrl?'This sends the new activity link back to Canvas through the current Deep Linking request.':'This saves the activity in the bridge. It does not create a Canvas assignment; use the institution’s Canvas Deep Linking workflow to place the link in Canvas.'}</p></form>`));
 }
 export default {
   async fetch(req:Request,env:Env):Promise<Response>{
@@ -865,9 +908,11 @@ export default {
     try{
       const path=new URL(req.url).pathname;
       if(path==='/health')return response(JSON.stringify({status:'ok'}),200,'application/json');
+      if(path==='/lti/config.json'&&req.method==='GET')return response(JSON.stringify(canvasDeveloperKey(env.PUBLIC_BASE_URL)),200,'application/json');
+      if(env.RESTRICTED_PILOT==='1' && ['/instructor/arrival','/api/arrival','/instructor/live','/lti/live-code'].includes(path))return error(403,'Feature disabled in restricted pilot');
       if(path==='/static/dashboard.js'&&req.method==='GET')return response(dashboardScript,200,'text/javascript; charset=utf-8');
       if(path==='/lti/jwks')return env.TOOL_PRIVATE_JWK?response(JSON.stringify({keys:[publicJwk(env.TOOL_PRIVATE_JWK)]}),200,'application/json'):error(503,'Signing key unavailable');
-      if(path==='/lti/login'&&['GET','POST'].includes(req.method))return login(req,env);
+      if(path==='/lti/login'&&['GET','POST'].includes(req.method))return await login(req,env);
       if(path==='/lti/launch'&&req.method==='POST')return launch(req,env);
       if(path==='/instructor/continue'&&req.method==='GET')return continueInstructor(req,env);
       if(path==='/instructor'&&req.method==='GET')return dashboard(req,env);
@@ -880,7 +925,7 @@ export default {
       if(path==='/instructor/export'&&req.method==='GET')return exportCsv(req,env);
       if(path==='/')return response(html('LTI Link Bridge','<p>Launch from your learning management system to access this tool.</p>'));
       return error(404,'Not found');
-    }catch{return error(500,'The bridge encountered an unexpected error. Please contact your instructor.');}
+    }catch(err){return launchFailure('request',err,500);}
     })();
     try {
       const headers=new Headers(result.headers);

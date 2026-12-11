@@ -37,14 +37,22 @@ export function inspectDeployment(config, registration) {
       else accepted.add(u.origin);
     }catch{issues.push('Invalid CANVAS_ALLOWED_ORIGINS entry');}
   }
+  if(vars.RESTRICTED_PILOT==='1'){
+    if(vars.REQUIRE_BROWSER_STATE!=='1')issues.push('Restricted pilot requires browser-bound OIDC state');
+    if(typeof vars.DESTINATION_ALLOWLIST!=='string'||!vars.DESTINATION_ALLOWLIST.trim()||vars.DESTINATION_ALLOWLIST.includes('REPLACE_WITH'))issues.push('Restricted pilot requires an approved destination hostname allowlist');
+    if(registration?.canvas_api_origin)issues.push('Restricted pilot does not require a Canvas REST credential; omit canvas_api_origin');
+  }
   if(vars.RETENTION_ENABLED==='1')issues.push('Educational-record retention is enabled; require separate institutional sign-off');
   if(registration){
     try{
       const authOrigin=new URL(registration.auth_url).origin;
       if(!accepted.has(authOrigin))issues.push('Canvas authentication origin must be listed in CANVAS_ALLOWED_ORIGINS');
     }catch{/* URL validation below reports the precise problem. */}
+    for(const raw of (registration.deep_link_return_origins||'').split(',').map(x=>x.trim()).filter(Boolean)){
+      try{const u=new URL(raw);if(u.protocol!=='https:'||u.pathname!=='/'||u.search||u.hash||u.username||u.password||!accepted.has(u.origin))issues.push('Deep Linking return origin must be an approved exact Canvas origin');}catch{issues.push('Invalid Deep Linking return origin');}
+    }
     const values=['issuer','client_id','deployment_id','auth_url','jwks_url','institution'];
-    for(const key of values)if(typeof registration[key]!=='string'||!registration[key].trim())issues.push('Registration missing '+key);
+    for(const key of values)if(typeof registration[key]!=='string'||(!registration[key].trim()||registration[key].includes('REPLACE_WITH')))issues.push('Registration missing '+key);
     for(const key of ['issuer','auth_url','jwks_url','canvas_api_origin']){
       const raw=registration[key];
       if(!raw)continue;

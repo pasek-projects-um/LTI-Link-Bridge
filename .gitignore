@@ -7,3 +7,8 @@ node_modules/
 *.sqlite3
 .DS_Store
 coverage/
+
+# Local pilot configuration and generated provisioning SQL
+pilot.json
+pilot-registration.json
+pilot-registration.sql

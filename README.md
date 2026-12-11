@@ -4,6 +4,8 @@ A **work-in-progress** institution-agnostic LTI 1.3 Canvas tool for linking to i
 
 For an initial institutional feasibility conversation, start with [ITS-FEASIBILITY-HANDOFF.md](ITS-FEASIBILITY-HANDOFF.md). It identifies what has been tested locally and exactly which Canvas and privacy questions remain with ITS.
 
+For a restricted synthetic test, see [ITS-PILOT-RUNBOOK.md](ITS-PILOT-RUNBOOK.md) and [ITS-SECURITY-DATA-FLOW.md](ITS-SECURITY-DATA-FLOW.md). After dependency installation, `npm run demo:local` starts the local signed simulator and Worker. Do not publish simulator endpoints.
+
 ## How instructors and students use the bridge
 
 The bridge connects a Canvas activity link to an approved external website without sending raw Canvas student IDs or names to that site. **Canvas controls assignment availability and due dates; the bridge controls verified launches and the pseudonymous identifiers supplied to the destination.** This is a development prototype, not an approved production service.
@@ -108,7 +110,7 @@ A production-style, **offline** configuration preflight and non-secret example r
 
 ## Install and local start
 
-1. Install Node.js 20+; run `npm install`.
+1. Install Node.js 22.18+; run `npm ci`.
 2. Create a D1 database: `npx wrangler d1 create lti-link-bridge`, then copy the returned database ID into `wrangler.jsonc`.
 3. Copy `.dev.vars.example` to `.dev.vars`; generate two independent 32-byte cryptographically random base64url values for `HMAC_KEY_V1` and `SESSION_SECRET` (`node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"`).
 4. To permit a local destination over HTTP, set `ENABLE_LOCAL_HTTP=1` **for local testing only**. Set `DESTINATION_ALLOWLIST=example.edu,activities.example.org` for approved HTTPS sites.
@@ -139,7 +141,7 @@ Each accepted, authorized resource launch has its own UUID. Identical token retr
 
 The simulator uses test RSA signing keys and exercises the real OIDC and LTI verification routes, rather than bypassing authentication. It includes simulated instructors and students, multiple courses and sections, repeat launches, malformed signatures, incorrect issuer/audience/deployments, expired tokens and Deep Linking.
 
-1. Install Node.js 22+ and run `npm install`.
+1. Install Node.js 22.18+ and run `npm ci`.
 2. Run `npm run simulator:setup` to generate gitignored `.simulator/keys.json`, `.simulator/bootstrap.sql`, and (if missing) `.dev.vars`. Never commit these test secrets.
 3. Run `npm run db:local` and then `npx wrangler d1 execute DB --local --file=.simulator/bootstrap.sql`.
 4. Start `npm run dev` and in another terminal start `node simulator/server.mjs`.

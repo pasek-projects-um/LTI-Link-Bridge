@@ -40,6 +40,7 @@ function hintFrom(url) {
     kind: url.searchParams.get('kind') || 'resource',
     bad: url.searchParams.get('bad') || '',
     customLink: url.searchParams.get('customLink') || '',
+    sectionIds: url.searchParams.get('sectionIds'),
     missing: url.searchParams.get('missing') || '',
     deployment: url.searchParams.get('deployment') || 'sim-deployment'
   };
@@ -49,9 +50,10 @@ async function makeToken(query) {
   const bad = hint.bad;
   const deep = hint.kind === 'deep';
   const now = Math.floor(Date.now() / 1000);
-  const custom = deep || hint.kind === 'dashboard' || hint.missing === 'custom' ? undefined : { bridge_link_id: hint.customLink || hint.link };
+  const custom = deep || hint.kind === 'dashboard' || hint.missing === 'custom' ? undefined : { bridge_link_id: hint.customLink || hint.link, ...(hint.sectionIds!==null?{bridge_section_ids:hint.sectionIds}:{}) };
   const claims = {
     nonce: query.get('nonce'),
+    [claim + 'target_link_uri']: bad==='target'?'https://wrong.example/launch':bridge+'/lti/launch',
     [claim + 'version']: '1.3.0',
     [claim + 'message_type']: deep ? 'LtiDeepLinkingRequest' : 'LtiResourceLinkRequest',
     [claim + 'deployment_id']: bad === 'deployment' ? 'unknown-deployment' : hint.deployment,
@@ -140,4 +142,4 @@ const app = createServer(async (req, res) => {
     return send(res, 500, 'Simulation error: ' + htmlEscape(err.message));
   }
 });
-app.listen(port, () => console.log('Simulated Canvas platform at ' + issuer));
+app.listen(port, 'localhost', () => console.log('Simulated Canvas platform at ' + issuer));
