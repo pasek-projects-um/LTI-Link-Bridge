@@ -27,3 +27,5 @@ Browser-bound state uses a Secure HttpOnly SameSite=None cookie and fails closed
 
 ## Dependency review
 The repository commits the npm-generated lockfile and CI uses `npm ci`. This controls resolution but is not a vulnerability assessment. Before institutional deployment, review `npm audit --omit=dev` and the full development dependency audit, assess relevant findings, and document the update and vulnerability-response owner. Never automatically apply breaking dependency upgrades to a reviewed release.
+
+Browser pages use an origin-only referrer policy (`strict-origin`); query strings, continuation tickets and resource paths are not sent in referrers. Origin validation on instructor form submissions and CSRF tokens remain in force. A destination may learn the bridge origin, which is already nonsecret.

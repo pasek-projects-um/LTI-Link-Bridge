@@ -45,7 +45,9 @@ test('Chromium instructor can complete Deep Linking and return to simulator',asy
   await scan(builder,'builder');
   await builder.getByLabel('Activity name').fill('Browser pilot activity');
   await builder.getByLabel('Destination URL').fill(sim+'/activity');
-  await builder.getByRole('button',{name:'Save and return to Canvas'}).click();
+  const [saveResponse]=await Promise.all([builder.waitForResponse(res=>res.request().method()==='POST'&&new URL(res.url()).pathname==='/instructor/create'),builder.getByRole('button',{name:'Save and return to Canvas'}).click()]);
+  assert.equal(saveResponse.status(),200,'Builder returned '+saveResponse.status()+': '+(await builder.locator('body').innerText()).slice(0,300));
+  await builder.getByRole('heading',{name:'Return to Canvas'}).waitFor({timeout:5000});
   await builder.getByRole('button',{name:'Return link to Canvas'}).click();
   await builder.getByRole('heading',{name:'Link inserted into simulated Canvas'}).waitFor();
  }finally{await context.close();}

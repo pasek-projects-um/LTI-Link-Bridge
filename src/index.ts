@@ -28,7 +28,8 @@ const deepClaim = 'https://purl.imsglobal.org/spec/lti-dl/claim/deep_linking_set
 const cookieName='bridge_session';
 const securityHeaders: Record<string,string> = {
   'X-Content-Type-Options':'nosniff',
-  'Referrer-Policy':'no-referrer',
+  // Origin-only referrers preserve same-origin browser POST Origin headers without disclosing paths, tickets or query data.
+  'Referrer-Policy':'strict-origin',
   'Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
   'Cache-Control':'no-store',
 };
