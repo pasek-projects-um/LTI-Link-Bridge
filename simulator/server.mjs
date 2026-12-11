@@ -90,11 +90,13 @@ const app = createServer(async (req, res) => {
       return send(res,200,JSON.stringify(rows),{'Content-Type':'application/json'});
     }
     if(url.pathname==='/storage-frame'){
-      const mode=url.searchParams.get('mode')||'normal';
+      const requested=url.searchParams.get('mode')||'normal';
+      const mode=['normal','timeout','deny','bad-id','bad-key','bad-proof','wrong-source','wrong-origin','relay'].includes(requested)?requested:'normal';
       const script=`const mode=${JSON.stringify(mode)}, tool=${JSON.stringify(new URL(bridge).origin)}, store=new Map();
       addEventListener('message',e=>{
         const m=e.data;if(e.origin!==tool||!m||typeof m.key!=='string')return;
         if(mode==='timeout')return;
+        if(mode==='relay'){e.source.postMessage(m,e.origin);return;}
         const reply={subject:m.subject+'.response',message_id:m.message_id,key:m.key};
         if(mode==='deny'){reply.error={code:'denied'};}
         else if(m.subject==='lti.put_data'){if(m.value===null)store.delete(m.key);else store.set(m.key,m.value);reply.value=m.value;}
@@ -103,9 +105,13 @@ const app = createServer(async (req, res) => {
         if(mode==='bad-id')reply.message_id='wrong';
         if(mode==='bad-key')reply.key='wrong';
         if(mode==='bad-proof'&&m.subject==='lti.get_data')reply.value='A'.repeat(27);
+        if(mode==='wrong-source'||mode==='wrong-origin'){
+          // Relay to a different sibling or parent: matching data cannot satisfy source/origin checks.
+          window.parent.postMessage({reply,relay:mode},'http://127.0.0.1:8790');return;
+        }
         e.source.postMessage(reply,e.origin);
       });`;
-      return send(res,200,landing('Platform storage','<script>'+script+'</script>'));
+      return send(res,200,landing('Platform storage','<script>'+script+';addEventListener("message",e=>{if(mode==="relay"&&e.origin==="http://127.0.0.1:8790"&&e.data?.reply)parent.frames.activity.postMessage(e.data.reply,tool);});</script>'));
     }
     if (url.pathname === '/health') return send(res, 200, JSON.stringify({ ok: true }), { 'Content-Type': 'application/json' });
     if (url.pathname === '/jwks') return send(res, 200, JSON.stringify({ keys: [keys.platform.publicJwk] }), { 'Content-Type': 'application/json' });
@@ -171,6 +177,6 @@ createServer((req,res)=>{
  const query=new URLSearchParams({storage:'1',user:u.searchParams.get('user')||'embedded-student',sectionIds:'42',...(u.searchParams.get('kind')==='deep'?{kind:'deep',role:'instructor'}:{})});
  const frame=issuer+'/storage-frame?mode='+encodeURIComponent(mode);
  const launch=issuer+'/start?'+query.toString();
- const malicious=mode==='wrong-source'?'<script>addEventListener("message",()=>{});</script>':'';
+ const malicious=['wrong-source','wrong-origin'].includes(mode)?'<iframe title="Wrong source" name="relay" src="'+issuer+'/storage-frame?mode=relay"></iframe><script>addEventListener("message",e=>{if(e.origin!=="'+issuer+'"||e.source!==frames.post_message_forwarding||!e.data?.reply)return;if(e.data.relay==="wrong-source")frames.relay.postMessage({reply:e.data.reply},"'+issuer+'");else frames.activity.postMessage(e.data.reply,"'+new URL(bridge).origin+'");});</script>':'';
  send(res,200,landing('Cross-site simulated Canvas','<iframe title="Storage" name="post_message_forwarding" src="'+htmlEscape(frame)+'"></iframe><iframe title="LTI activity" name="activity" src="'+htmlEscape(launch)+'" width="900" height="700"></iframe>'+malicious));
 }).listen(8790,'127.0.0.1');

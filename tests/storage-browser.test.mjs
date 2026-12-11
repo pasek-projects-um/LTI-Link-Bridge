@@ -38,11 +38,33 @@ for(const [name,engine] of engines){
 test('storage denial, timeout, wrong response id/key and invalid proof fail closed',async()=>{
  const browser=await chromium.launch();try{
   const context=await browser.newContext();
-  await Promise.all(['deny','timeout','bad-id','bad-key','bad-proof'].map(async mode=>{
+  await Promise.all(['deny','timeout','bad-id','bad-key','bad-proof','wrong-source','wrong-origin'].map(async mode=>{
     const page=await context.newPage();await page.goto(site+'/?mode='+mode);
     const frame=page.frameLocator('iframe[name=activity]');
     await frame.getByText(mode==='bad-proof'?'Canvas launch unsuccessful':'Canvas browser storage is unavailable',{exact:false}).first().waitFor({timeout:12000});
     assert.equal(await frame.getByRole('heading',{name:'External activity opened'}).count(),0);
   }));
+ }finally{await browser.close();}
+});
+
+test('a captured platform proof cannot be submitted cross-origin or replayed',async()=>{
+ const browser=await chromium.launch();try{
+  const context=await browser.newContext();
+  const page=await context.newPage();
+  let captured;
+  await context.route('http://localhost:8787/lti/launch',async route=>{
+    const body=route.request().postData();
+    if(body&&new URLSearchParams(body).get('storage_proof')){
+      captured=body;
+      const attack=await fetch('http://localhost:8787/lti/launch',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded',Origin:'https://untrusted.invalid'},body,redirect:'manual'});
+      assert.equal(attack.status,403);
+    }
+    await route.continue();
+  });
+  await page.goto(site+'/?user=embedded-replay');
+  await page.frameLocator('iframe[name=activity]').getByRole('heading',{name:'External activity opened'}).waitFor({timeout:15000});
+  assert.ok(captured);
+  const replay=await fetch('http://localhost:8787/lti/launch',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded',Origin:'http://localhost:8787'},body:captured,redirect:'manual'});
+  assert.equal(replay.status,403);
  }finally{await browser.close();}
 });
