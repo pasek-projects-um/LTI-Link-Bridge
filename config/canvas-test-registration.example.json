@@ -1,6 +1,6 @@
 {
   "institution": "REPLACE_WITH_INSTITUTION",
-  "issuer": "https://REPLACE_WITH_CONFIRMED_CANVAS_ISSUER",
+  "issuer": "https://canvas.test.instructure.com",
   "client_id": "REPLACE_WITH_CLIENT_ID",
   "deployment_id": "REPLACE_WITH_DEPLOYMENT_ID",
   "auth_url": "https://sso.test.canvaslms.com/api/lti/authorize_redirect",

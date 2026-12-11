@@ -88,7 +88,7 @@ test('course and activity scopes differ and missing identity is allowed', async 
   assert.equal(new Set(codes).size,3);
 });
 test('invalid signature, issuer, audience, deployment and expiry are rejected', async t => {
-  for (const bad of ['signature','issuer','audience','deployment','expired']) {
+  for (const bad of ['signature','issuer','audience','deployment','expired','target']) {
     await t.test(bad, async () => {
       const {post} = await launch({ bad });
       assert.equal(post.status,403);
