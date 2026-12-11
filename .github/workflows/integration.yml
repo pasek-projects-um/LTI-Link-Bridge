@@ -46,3 +46,14 @@ jobs:
           WORKER_PID=$!
           trap 'kill "$SIM_PID" "$WORKER_PID" 2>/dev/null || true; cat /tmp/lti-pilot-simulator.log; tail -100 /tmp/lti-pilot-worker.log' EXIT
           node --test tests/pilot.integration.test.mjs
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Browser acceptance and preliminary accessibility scan (local synthetic accounts)
+        run: |
+          set -eu
+          node simulator/server.mjs > /tmp/lti-browser-simulator.log 2>&1 &
+          SIM_PID=$!
+          npx wrangler dev --local --port 8787 --var RESTRICTED_PILOT:1 --var REQUIRE_BROWSER_STATE:1 > /tmp/lti-browser-worker.log 2>&1 &
+          WORKER_PID=$!
+          trap 'kill "$SIM_PID" "$WORKER_PID" 2>/dev/null || true; cat /tmp/lti-browser-simulator.log; tail -100 /tmp/lti-browser-worker.log' EXIT
+          npm run test:browser

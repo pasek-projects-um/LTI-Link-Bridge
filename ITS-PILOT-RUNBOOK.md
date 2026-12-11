@@ -40,3 +40,6 @@ The generator inserts a new registration only; duplicate IDs fail instead of ove
 
 ## Remaining institutional gates
 Cloudflare account/region, privacy agreement, accessibility/VPAT, HECVAT, monitoring, retention and incident response, actual Canvas acceptance and hosted demo. Do not claim a certification or approval. Restricted pilot is for an initially empty database; changing a flag does not purge historical records or revoke old instructor cookies.
+
+## Local browser evidence
+The restricted-profile CI job runs the local signed integration tests plus Chromium navigation, keyboard focus and Deep Linking. An axe scan reports rule IDs/impact for the instructor dashboard and builder; it is preliminary evidence, not a WCAG conformance or VPAT assessment. Local loopback uses one browser site, so it does not reproduce real cross-site Canvas iframe cookie restrictions. Check CI at the exact reviewed commit.

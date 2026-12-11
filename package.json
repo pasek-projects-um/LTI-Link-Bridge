@@ -13,7 +13,8 @@
     "test:integration": "node --test tests/integration.test.mjs",
     "preflight": "node scripts/preflight.mjs",
     "pilot:registration": "node scripts/pilot-registration.mjs",
-    "demo:local": "node scripts/demo-local.mjs"
+    "demo:local": "node scripts/demo-local.mjs",
+    "test:browser": "node --test tests/browser.test.mjs"
   },
   "dependencies": {
     "jose": "^6.0.0"
@@ -21,7 +22,9 @@
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261110.1",
     "typescript": "^5.9.0",
-    "wrangler": "^4.0.0"
+    "wrangler": "^4.0.0",
+    "playwright": "^1.56.0",
+    "@axe-core/playwright": "^4.10.2"
   },
   "engines": {
     "node": ">=22.18.0"
