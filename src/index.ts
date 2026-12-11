@@ -95,13 +95,13 @@ function keyForVersion(env:Env,version:string):string {
 }
 function contextId(claims:Launch):string {const value=claims[courseClaim]?.id; if(typeof value!=='string' || !value) throw new Error('Missing course context');return value;}
 function resourceId(claims:Launch):string {const value=claims[resourceClaim]?.id; if(typeof value!=='string' || !value) throw new Error('Missing resource link');return value;}
-function cookieHeader(value:string,ttl:number,site:'None'|'Lax'='None') {return `${cookieName}=${value}; HttpOnly; Secure; SameSite=${site}; Path=/; Max-Age=${ttl}`;}
+function cookieHeader(value:string,ttl:number,site:'None'|'Lax'='None',localLax=false) {return `${cookieName}=${value}; HttpOnly; ${localLax?'':'Secure; '}SameSite=${site}; Path=/; Max-Age=${ttl}`;}
 async function sessionCookie(env:Env,user:string,course:string,deploy:string,site:'None'|'Lax'='None'):Promise<string>{
   const configuredTtl=Number(env.SESSION_TTL_SECONDS || '14400');
   const ttl=Number.isFinite(configuredTtl)?Math.max(300,Math.min(14400,Math.floor(configuredTtl))):14400;
   const exp=Math.floor(Date.now()/1000)+ttl;
   const data=[user,course,deploy,String(exp)].map(encodeURIComponent).join('|');
-  return cookieHeader(`${encodeURIComponent(data)}.${await hmac(env.SESSION_SECRET,'session',data)}`,ttl,site);
+  return cookieHeader(`${encodeURIComponent(data)}.${await hmac(env.SESSION_SECRET,'session',data)}`,ttl,site,site==='Lax'&&isLocalDevelopment(env));
 }
 async function readSession(req:Request,env:Env):Promise<{user:string;course:string;deploy:string}|null>{
   try {
@@ -133,16 +133,21 @@ async function makeInstructorTicket(env:Env,user:string,course:string,deploy:str
   return '/instructor/continue?ticket='+encodeURIComponent(ticket);
 }
 async function continueInstructor(req:Request,env:Env):Promise<Response> {
-  const ticket=new URL(req.url).searchParams.get('ticket')||'';
+  const url=new URL(req.url);
+  const interactive=url.searchParams.get('interactive')==='1';
+  const ticket=req.method==='POST'?(await parseForm(req)).ticket||'':url.searchParams.get('ticket')||'';
+  if(req.method==='POST' && (!interactive||req.headers.get('origin')!==new URL(env.PUBLIC_BASE_URL).origin))return error(403,'Cross-origin session continuation refused');
   const stored=await env.DB.prepare('SELECT * FROM instructor_tickets WHERE ticket=?')
     .bind(ticket).first<{deployment_id:string;course_id:string;user_id:string;next_path:string;expires_at:number;consumed_at:number|null}>();
   const now=Math.floor(Date.now()/1000);
   if(!stored || stored.consumed_at!==null || stored.expires_at<now)return error(403,'Expired or reused instructor continuation');
   if(!stored.next_path.startsWith('/instructor') || stored.next_path.startsWith('//'))return error(403,'Invalid continuation');
+  if(interactive&&req.method==='GET')return response(html('Continue to instructor tools','<p>Confirm this session in a full window. This allows your browser to establish a first-party session.</p><form method="post" action="/instructor/continue?interactive=1"><input type="hidden" name="ticket" value="'+escapeHtml(ticket)+'"><button>Continue to instructor tools</button></form>'));
   const changed=await env.DB.prepare('UPDATE instructor_tickets SET consumed_at=? WHERE ticket=? AND consumed_at IS NULL AND expires_at>=?')
     .bind(now,ticket,now).run();
   if(changed.meta.changes!==1)return error(403,'Instructor continuation already used');
   const cookie=await sessionCookie(env,stored.user_id,stored.course_id,stored.deployment_id,'Lax');
+  if(interactive)return response(html('Instructor session ready','<p><a href="'+escapeHtml(stored.next_path)+'">Open instructor tools</a></p>'),200,'text/html; charset=utf-8',{'Set-Cookie':cookie});
   return response('',303,'text/plain',{'Set-Cookie':cookie,'Location':stored.next_path});
 }
 async function login(req:Request,env:Env):Promise<Response>{
@@ -212,7 +217,7 @@ async function verifyLaunch(req:Request,env:Env,form:Record<string,string>) {
   if(!Array.isArray(claims[roleClaim]) || !claims[roleClaim].every((r:unknown)=>typeof r==='string'))throw new Error('Missing or invalid LTI roles');
   const change=await env.DB.prepare('UPDATE oidc_states SET consumed_at=? WHERE state=? AND consumed_at IS NULL AND expires_at>=?').bind(Math.floor(Date.now()/1000),state,Math.floor(Date.now()/1000)).run();
   if(change.meta.changes!==1)throw new Error('Replayed LTI state');
-  return {claims,registration:actualRegistration,token:idToken};
+  return {claims,registration:actualRegistration,token:idToken,usedStorage:!!stored.storage_target};
 }
 function getLinkId(claims:Launch):string | null {
   const custom=claims[LTI+'custom'];
@@ -506,7 +511,7 @@ async function handleResource(env:Env,claims:Launch,reg:Registration,token:strin
   }
   return response('',303,'text/plain',{'Location':target});
 }
-async function handleDeepLink(req:Request,env:Env,claims:Launch,reg:Registration):Promise<Response>{
+async function handleDeepLink(req:Request,env:Env,claims:Launch,reg:Registration,usedStorage=false):Promise<Response>{
   if(!instructor(claims,env))return error(403,'Instructor role required');
   const course=contextId(claims),user=String(claims.sub),settings=claims[deepClaim];
   if(!settings || typeof settings.deep_link_return_url!=='string')return error(400,'Missing deep linking settings');
@@ -523,7 +528,7 @@ async function handleDeepLink(req:Request,env:Env,claims:Launch,reg:Registration
   url.searchParams.set('return',settings.deep_link_return_url);
   url.searchParams.set('data',returnData);
   url.searchParams.set('deep_challenge',challenge);
-  const resume=await makeInstructorTicket(env,user,course,reg.id,url.pathname+url.search);
+  const resume=await makeInstructorTicket(env,user,course,reg.id,url.pathname+url.search)+(usedStorage?'&interactive=1':'');
   return response(html('Configure a Canvas link',`<p>Open the Canvas link builder in a new tab to avoid third-party cookie restrictions.</p><a href="${escapeHtml(resume)}" target="_blank" rel="noopener">Create link</a>`),200,'text/html; charset=utf-8',{'Set-Cookie':cookie});
 }
 function launchFailure(stage:string,err:unknown,status:number):Response {
@@ -556,9 +561,9 @@ async function launch(req:Request,env:Env):Promise<Response>{
     }
     parsed=await verifyLaunch(req,env,form);
   }catch(err){return launchFailure('verification',err,403);}
-  const {claims,registration:reg,token}=parsed;
+  const {claims,registration:reg,token,usedStorage}=parsed;
   try {
-    if(claims[messageClaim]==='LtiDeepLinkingRequest')return await handleDeepLink(req,env,claims,reg);
+    if(claims[messageClaim]==='LtiDeepLinkingRequest')return await handleDeepLink(req,env,claims,reg,usedStorage);
     if(instructor(claims,env)){
       const course=contextId(claims),user=String(claims.sub),at=new Date().toISOString();
       await env.DB.prepare('INSERT INTO instructors(deployment_id,course_id,user_id,last_verified_at) VALUES(?,?,?,?) ON CONFLICT(deployment_id,course_id,user_id) DO UPDATE SET last_verified_at=excluded.last_verified_at').bind(reg.id,course,user,at).run();
@@ -572,7 +577,7 @@ async function launch(req:Request,env:Env):Promise<Response>{
     if(!instructor(claims,env))return error(403,'No configured student resource link');
     const course=contextId(claims);const cookie=await sessionCookie(env,String(claims.sub),course,reg.id);
     const nextPath=`/instructor?course=${encodeURIComponent(course)}&deployment=${encodeURIComponent(reg.id)}`;
-    const resume=await makeInstructorTicket(env,String(claims.sub),course,reg.id,nextPath);
+    const resume=await makeInstructorTicket(env,String(claims.sub),course,reg.id,nextPath)+(usedStorage?'&interactive=1':'');
     return response(html('Instructor dashboard',`<p>Open the dashboard in a new tab to avoid Canvas iframe cookie restrictions.</p><a href="${escapeHtml(resume)}" target="_blank" rel="noopener">Open course dashboard</a>`),200,'text/html; charset=utf-8',{'Set-Cookie':cookie});
   }catch(err){return launchFailure('resource_or_deep_link',err,500);}
 }
@@ -942,7 +947,7 @@ export default {
       if(path==='/lti/jwks')return env.TOOL_PRIVATE_JWK?response(JSON.stringify({keys:[publicJwk(env.TOOL_PRIVATE_JWK)]}),200,'application/json'):error(503,'Signing key unavailable');
       if(path==='/lti/login'&&['GET','POST'].includes(req.method))return await login(req,env);
       if(path==='/lti/launch'&&req.method==='POST')return launch(req,env);
-      if(path==='/instructor/continue'&&req.method==='GET')return continueInstructor(req,env);
+      if(path==='/instructor/continue'&&['GET','POST'].includes(req.method))return continueInstructor(req,env);
       if(path==='/instructor'&&req.method==='GET')return dashboard(req,env);
       if(path==='/instructor/sections'&&['GET','POST'].includes(req.method))return manageSections(req,env);
       if(path==='/instructor/create'&&['GET','POST'].includes(req.method))return createLink(req,env);

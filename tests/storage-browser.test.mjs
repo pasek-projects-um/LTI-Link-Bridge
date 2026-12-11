@@ -27,7 +27,9 @@ for(const [name,engine] of engines){
    const page=await context.newPage();await page.goto(site+'/?kind=deep');
    const link=page.frameLocator('iframe[name=activity]').getByRole('link',{name:'Create link'});
    const [builder]=await Promise.all([page.waitForEvent('popup'),link.click()]);
-   await builder.getByLabel('Activity name').fill('Embedded browser pilot');
+   await builder.getByRole('button',{name:'Continue to instructor tools'}).click();
+   await builder.getByRole('link',{name:'Open instructor tools'}).click();
+   await builder.getByLabel('Activity name').fill('Embedded browser pilot',{timeout:10000});
    await builder.getByLabel('Destination URL').fill('http://localhost:8788/activity');
    await builder.getByRole('button',{name:'Save and return to Canvas'}).click();
    await builder.getByRole('button',{name:'Return link to Canvas'}).click();
