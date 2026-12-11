@@ -1,5 +1,5 @@
 // Generates nonsecret config/SQL only. Does not provision or deploy.
-import {writeFileSync} from 'node:fs';
+import {writeFileSync,existsSync} from 'node:fs';
 import {inspectDeployment} from './preflight.mjs';
 const [platformRaw,bridgeRaw,dbid]=process.argv.slice(2);
 function origin(v){const u=new URL(v);if(u.protocol!=='https:'||u.pathname!=='/'||u.search||u.hash||u.username||u.password||['localhost','127.0.0.1','[::1]'].includes(u.hostname))throw Error('Approved HTTPS origins required');return u.origin;}
@@ -13,5 +13,6 @@ const q=x=>"'"+String(x).replaceAll("'","''")+"'";
 const fields=['id','institution','issuer','client_id','deployment_id','auth_url','jwks_url','deep_link_return_origins'];
 const sql='INSERT INTO deployments('+fields.join(',')+') VALUES('+fields.map(k=>q(reg[k])).join(',')+');\n'+
 'INSERT INTO links(id,deployment_id,course_id,title,destination,user_scope,forward_user,forward_course,forward_section,forward_link,forward_launch,section_required,created_by,created_at) VALUES('+['demo-activity',reg.id,'demo-course','Synthetic review activity',platform+'/activity','course'].map(q).join(',')+",1,1,1,1,1,0,'demo-instructor',strftime('%Y-%m-%dT%H:%M:%fZ','now'));\n";
+if(['demo-platform.json','demo-bridge.json','demo-bootstrap.sql'].some(existsSync))throw Error('Demo output already exists; review existing files before replacing them');
 for(const [path,data] of [['demo-platform.json',JSON.stringify(demo,null,2)+'\n'],['demo-bridge.json',JSON.stringify(config,null,2)+'\n'],['demo-bootstrap.sql',sql]])writeFileSync(path,data,{flag:'wx',mode:0o600});
 console.log('Created nonsecret demo configurations and bootstrap SQL. Do not use a Canvas pilot/production database. No cloud resources changed.');

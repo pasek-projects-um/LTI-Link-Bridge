@@ -15,3 +15,5 @@ The local simulator remains loopback-only. This new optional platform is a separ
 7. Rotate/revoke the review access code when needed; existing sessions expire after 30 minutes (rotate the session secret to revoke all immediately). Disable both routes and remove the demo D1 at the agreed end of review.
 
 The unit tests verify restricted signing and signed return validation using generated test RSA keys. The cross-site simulator tests separately validate the bridge. A real hosted demo smoke test and access/rate-limit configuration remain necessary; this document does not assert a live deployment.
+
+Run `node scripts/verify-demo-host.mjs` after deployment for a read-only check of both hosts. CI validates generated config, compiles both Worker bundles in dry-run mode and checks demo signing/return using synthetic keys. Dry-run is not a real deployment. No public sign-in code is embedded in the repository.

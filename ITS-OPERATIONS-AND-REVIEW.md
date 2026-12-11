@@ -32,3 +32,6 @@ Use U-M's current external app request process and the form version ITS specifie
 
 ## Verification after authorized host setup
 Run `node scripts/verify-pilot-host.mjs pilot.json` from the reviewed commit. It checks liveness, public-only JWKS, registration configuration and anonymous export denial over HTTPS, without sending a real launch. Record the exact host and commit separately. Follow the pilot runbook's signed Canvas acceptance checklist. These checks do not prove Canvas integration.
+
+## Official assessment forms
+U-M's published [external app request](https://teamdynamix.umich.edu/TDClient/30/Portal/KB/Article/5608/Canvas-Request-External-App) refers to HECVAT Lite 3.x or higher. EDUCAUSE's current [HECVAT 4](https://www.educause.edu/higher-education-community-vendor-assessment-toolkit) integrates earlier variants and includes privacy/accessibility; use the version ITS accepts. ITI's [VPAT 2.5Rev WCAG edition](https://www.itic.org/report/vpat-2-5rev-wcag-april-2025/) is an appropriate starting template for an Accessibility Conformance Report, not a substitute for manual evaluation. This repository supplies preliminary evidence and unanswered questions rather than asserting conformance or filling operational answers without a named owner and verified account. See the cross-site CI runs for Chromium/WebKit and the locked dependency audit reports.

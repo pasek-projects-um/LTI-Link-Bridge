@@ -158,6 +158,7 @@ async function login(req:Request,env:Env):Promise<Response>{
   if(env.DEMO_ONLY==='1' && (env.RESTRICTED_PILOT!=='1'||issuer!==env.DEMO_PLATFORM_ORIGIN||clientId!=='bridge-demo-client'))return error(403,'Demo registrations only');
   const deployment=await registration(env,issuer,clientId);
   if(!deployment)return error(403,'Unregistered platform/client');
+  if(env.DEMO_ONLY==='1'&&(deployment.auth_url!==env.DEMO_PLATFORM_ORIGIN+'/authorize'||deployment.jwks_url!==env.DEMO_PLATFORM_ORIGIN+'/jwks'||deployment.deployment_id!=='bridge-demo-deployment'))return error(403,'Invalid demo platform registration');
   let targetUrl:URL;try{targetUrl=new URL(target);}catch{return error(400,'Invalid target URI');}
   if(targetUrl.toString()!==new URL('/lti/launch',env.PUBLIC_BASE_URL).toString())return error(400,'Invalid target URI');
   const state=urlToken();const nonce=urlToken();const now=Math.floor(Date.now()/1000);

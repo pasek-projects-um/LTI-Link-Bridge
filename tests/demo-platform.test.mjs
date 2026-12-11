@@ -44,3 +44,22 @@ test('demo verifies Deep Linking return and rejects altered or foreign responses
  assert.equal((await post('/return',{JWT:valid},'https://foreign.test')).status,403);
  assert.equal((await post('/return',{JWT:await response('forged')},bridge)).status,403);
 });
+
+test('demo configuration generator validates isolation and refuses overwrites',async()=>{
+ const {mkdtempSync,readFileSync,rmSync,readdirSync}=await import('node:fs');
+ const {tmpdir}=await import('node:os');const {join}=await import('node:path');const {spawnSync}=await import('node:child_process');const {fileURLToPath}=await import('node:url');
+ const dir=mkdtempSync(join(tmpdir(),'bridge-demo-test-'));
+ const script=fileURLToPath(new URL('../scripts/prepare-hosted-demo.mjs',import.meta.url));
+ const run=(...args)=>spawnSync(process.execPath,[script,...args],{cwd:dir,encoding:'utf8'});
+ try{
+  const db='a1111111-2222-4333-8444-555555555555';
+  assert.notEqual(run(platform,platform,db).status,0);assert.deepEqual(readdirSync(dir),[]);
+  assert.notEqual(run(platform,bridge,'not-a-uuid').status,0);assert.deepEqual(readdirSync(dir),[]);
+  assert.equal(run(platform,bridge,db).status,0);
+  const config=JSON.parse(readFileSync(join(dir,'demo-bridge.json'),'utf8'));
+  assert.equal(config.vars.DEMO_ONLY,'1');assert.equal(config.vars.RESTRICTED_PILOT,'1');assert.equal(config.vars.DEMO_PLATFORM_ORIGIN,platform);
+  assert.equal(config.d1_databases[0].database_id,db);
+  const sql=readFileSync(join(dir,'demo-bootstrap.sql'),'utf8');assert.match(sql,/demo-registration/);assert.match(sql,/synthetic-demo/);
+  assert.notEqual(run(platform,bridge,db).status,0);
+ }finally{rmSync(dir,{recursive:true,force:true});}
+});
