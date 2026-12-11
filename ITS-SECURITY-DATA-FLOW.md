@@ -1,0 +1,26 @@
+# Preliminary technical security and privacy worksheet (not a HECVAT or VPAT)
+
+```mermaid
+flowchart LR
+  C[Canvas test course] -->|Signed OIDC JWT| W[HTTPS Worker]
+  W -->|Verify signature| K[Registered Canvas JWKS]
+  W -->|Scoped launch and identity records| D[(Isolated D1)]
+  W -->|Selected pseudonyms in HTTPS URL| A[Approved destination]
+  I[Verified instructor] -->|Course scoped session| W
+  W -->|Sensitive mapping CSV| I
+```
+
+| Data | Purpose | Location / access |
+|---|---|---|
+| OIDC state and nonce | One-use launch verification | D1, short-lived; browser cookie binds state in restricted pilot |
+| LTI subject/course/placement | Stable join and authorization | Protected tables, operator and authorized instructor export |
+| Name/email | Not needed for pilot | Not recorded in restricted pilot; anonymous Canvas privacy |
+| Numeric section IDs | Section pseudonym | Signed custom field, protected mapping; no REST token |
+| Pseudonyms, time, generation, launch, outbound query | Activity join and evidence | D1, course instructor; selected fields forwarded |
+| HMAC and signing keys | Pseudonyms and Deep Linking | Worker secrets; never forward or export |
+| Failure reference/stage/code | Diagnose without exposing launch content | Maintainer logs; no raw claim/token/URL |
+| Export audit | Accountability | D1; institutional retention pending |
+
+Restricted pilot denies TA/admin-only instructor sessions, cross-course code scope, single-use, live code, callbacks, fixed metadata and Canvas REST lookups. It still stores the LTI subject and linkable records, so it is **not anonymous data**. Approved destination must not collect names, credentials, or sensitive metadata; direct destination URLs are not authorization. Existing query fields must be reviewed by the maintainer. Identity export is sensitive. Use a fresh database, short sessions, separate secret custody, no real students. No independent per-table encryption, penetration test, certified accessibility, production SLA or institutional review.
+
+Browser-bound state uses a Secure HttpOnly SameSite=None cookie and fails closed when absent. Canvas Platform Storage is not yet implemented; do not bypass this gate. Actual role and claim semantics, session revocation, load, incident response, vulnerability response and backup lifecycle still need testing and policy. Proposed preliminary accessibility checks: keyboard only, focus visibility, zoom/reflow to 320 CSS px, screen reader form labels/table headings, error announcements, color contrast and Canvas embedding. Record each as pass/fail/not tested; never represent this worksheet as a conformance attestation.

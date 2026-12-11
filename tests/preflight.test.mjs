@@ -26,3 +26,11 @@ test('production preflight requires registration identifiers',()=>{
   assert.match(issues,/missing client_id/);
   assert.match(issues,/missing deployment_id/);
 });
+
+test('restricted pilot requires browser state, a destination and no REST token configuration',()=>{
+ const c={...config,vars:{...config.vars,RESTRICTED_PILOT:'1'}};
+ const issues=inspectDeployment(c,registration).join(' ');
+ assert.match(issues,/browser-bound/);assert.match(issues,/destination hostname/);assert.match(issues,/omit canvas_api_origin/);
+ const ready={...c,vars:{...c.vars,REQUIRE_BROWSER_STATE:'1',DESTINATION_ALLOWLIST:'activity.example.edu'}};
+ assert.deepEqual(inspectDeployment(ready,{...registration,canvas_api_origin:null,deep_link_return_origins:'https://canvas.test.example.edu'}),[]);
+});

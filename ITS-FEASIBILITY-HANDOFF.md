@@ -2,6 +2,10 @@
 
 **Status:** Request for a technical feasibility conversation, not a production registration or institutional security approval. No live student records, institutional credentials, or university-controlled Cloudflare resources have been used to validate this implementation.
 
+## Test installation materials
+
+See [pilot runbook](ITS-PILOT-RUNBOOK.md) and [security/data-flow worksheet](ITS-SECURITY-DATA-FLOW.md). The generated Canvas developer-key JSON is served at `/lti/config.json` on an approved deployed host; it requests no service scopes and uses anonymous privacy. The restricted pilot requests section IDs via a signed Canvas custom field, not a REST token. Browser-bound state is mandatory in this profile; if Canvas blocks its cookie, Platform Storage remains an implementation blocker. No hosted URL or real Canvas test is claimed.
+
 ## The specific question for ITS
 
 Would the university permit and support an **isolated, synthetic-account Canvas test** of a custom LTI 1.3 external tool that verifies Canvas launches and forwards pseudonymous URL identifiers to instructor-approved external activities? If so, which Canvas test environment, developer-key provisioning pathway and institutional security/privacy contacts should be used?

@@ -1,0 +1,42 @@
+# Synthetic Canvas pilot — operator runbook
+
+**No deployment or real Canvas launch is represented by this document.** The tool maintainer hosts and maintains the service; ITS only authorizes and configures a restricted Canvas test. Do not use production records or a test tenant copied from production unless ITS provides an isolated synthetic course and explicitly approves the test.
+
+## 1. Demonstrate without ITS
+Node 22.18+, install dependencies, then run `npm run demo:local` in a fresh clone. Open http://localhost:8788. The simulator signs genuine LTI messages with separate local keys. Do not expose it publicly. Use a new local database/keys when repeating from scratch. A hosted interactive demo still needs a separately provisioned host and database.
+
+## 2. Maintainer prepares the isolated HTTPS Worker
+Copy config/test-wrangler.example.json to a gitignored file **in the repository root** (relative entry point and migration paths depend on this). Fill actual host, D1 UUID and approved destination hostname(s); include exact campus test Canvas origin and SSO origin in CANVAS_ALLOWED_ORIGINS. Use distinct Worker/D1 and independent secrets, not simulator keys. Generate 32-byte base64url HMAC and session keys and a 2048-bit or larger RSA private JWK (kid, alg RS256); install via Wrangler secret put using the explicit config. Run preflight, apply remote migrations using that same config and deploy only to the approved synthetic test account. Confirm /health, /lti/jwks (public components only), /lti/config.json (no secrets). Health is liveness, not readiness. Do not claim availability until these checks pass.
+
+## 3. ITS: one developer key and one synthetic course
+Import https://<approved-host>/lti/config.json as LTI 1.3 JSON or paste its JSON. If Canvas asks for redirect URIs separately, enter exactly https://<approved-host>/lti/launch. Do not grant LTI service scopes or REST tokens. Use anonymous privacy mode; opaque LTI subject remains necessary. Enable only the test key and install by client ID in the designated course. Provide the maintainer the nonsecret client ID, deployment ID, issuer and confirmed environment/return origin; no Canvas admin access is requested.
+
+Hosted Canvas uses centralized SSO, separate from campus Canvas UI: for test use https://sso.test.canvaslms.com/api/lti/authorize_redirect and https://sso.test.canvaslms.com/api/lti/security/jwks; beta uses sso.beta.canvaslms.com. Confirm the exact issuer from ITS, not from an unverified request. Explicitly add the campus test origin to both framing configuration and deep_link_return_origins. Never use prod keys or origins in the test database. The generated placements are course navigation (disabled by default; instructor enables), assignment selection and module link selection.
+
+## 4. Maintainer binds registration
+Fill config/canvas-test-registration.example.json in a nonsecret local file. Validate both files:
+```sh
+npm run preflight -- --config pilot.json --registration pilot-registration.json
+npm run --silent pilot:registration -- pilot.json pilot-registration.json > pilot-registration.sql
+npx wrangler d1 execute DB --remote --config pilot.json --file=pilot-registration.sql
+```
+The generator inserts a new registration only; duplicate IDs fail instead of overwriting trust configuration. Review the SQL and database target before executing.
+
+## 5. Acceptance (record browser and outcome)
+- Instructor opens course navigation and creates a Deep Linking activity in an assignment and a module.
+- Use repeat mode and course/activity pseudonyms, no live code or fixed parameters. Destination should show only synthetic pseudonyms; verify no raw IDs, names, email, tokens or secrets in destination request.
+- Two synthetic students in distinct sections launch twice; test stable user codes and different launch IDs. Section IDs are requested via signed `$Canvas.course.sectionIds`; missing/unexpanded claims fail closed for required sections unless manually mapped. No REST credential needed. Compare actual sections in Canvas.
+- Instructor can export mapping; students and TAs cannot access instructor pages. Another course cannot view the first course. Replays and wrong target fail.
+- Test Chrome, Firefox, Safari and mobile. Browser-bound OIDC state is required in the restricted pilot; cross-site cookie blocking may prevent iframe launches. Test top-level launch first, then embedded Deep Linking. Platform Storage support is **not implemented** and is a blocker if required. Never disable state binding to make an institutional test pass.
+- Record HTTP failure reference and send it to maintainer, who checks the redacted Worker log. Do not share tokens, URLs with state or cookies.
+- Revoke test registration and remove synthetic DB after the agreed test window. Keep evidence only under approved policy.
+
+## References
+- [Canvas developer key configuration](https://developerdocs.instructure.com/services/canvas/external-tools/lti/file.lti_dev_key_config)
+- [Canvas launch flow and Platform Storage](https://developerdocs.instructure.com/services/canvas/external-tools/lti/file.lti_launch_overview)
+- [Canvas variable substitutions](https://developerdocs.instructure.com/services/canvas/external-tools/lti/file.tools_variable_substitutions)
+- [Assignment selection](https://developerdocs.instructure.com/services/canvas/external-tools/lti/placements/file.assignment_selection_placement)
+- [Module link selection](https://developerdocs.instructure.com/services/canvas/external-tools/lti/placements/file.link_selection_placement)
+
+## Remaining institutional gates
+Cloudflare account/region, privacy agreement, accessibility/VPAT, HECVAT, monitoring, retention and incident response, actual Canvas acceptance and hosted demo. Do not claim a certification or approval. Restricted pilot is for an initially empty database; changing a flag does not purge historical records or revoke old instructor cookies.

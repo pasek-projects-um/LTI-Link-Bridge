@@ -5,13 +5,15 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev --local",
-    "test": "node --test tests/crypto.test.mjs tests/sdk.test.mjs tests/preflight.test.mjs",
+    "test": "node --test tests/crypto.test.mjs tests/sdk.test.mjs tests/preflight.test.mjs tests/canvas-config.test.mjs",
     "typecheck": "tsc --noEmit",
     "db:local": "wrangler d1 migrations apply DB --local",
     "db:remote": "wrangler d1 migrations apply DB --remote",
     "simulator:setup": "node simulator/setup.mjs",
     "test:integration": "node --test tests/integration.test.mjs",
-    "preflight": "node scripts/preflight.mjs"
+    "preflight": "node scripts/preflight.mjs",
+    "pilot:registration": "node scripts/pilot-registration.mjs",
+    "demo:local": "node scripts/demo-local.mjs"
   },
   "dependencies": {
     "jose": "^6.0.0"
@@ -22,6 +24,6 @@
     "wrangler": "^4.0.0"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=22.18.0"
   }
 }

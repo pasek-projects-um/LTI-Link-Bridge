@@ -4,6 +4,8 @@ A **work-in-progress** institution-agnostic LTI 1.3 Canvas tool for linking to i
 
 For an initial institutional feasibility conversation, start with [ITS-FEASIBILITY-HANDOFF.md](ITS-FEASIBILITY-HANDOFF.md). It identifies what has been tested locally and exactly which Canvas and privacy questions remain with ITS.
 
+For a restricted synthetic test, see [ITS-PILOT-RUNBOOK.md](ITS-PILOT-RUNBOOK.md) and [ITS-SECURITY-DATA-FLOW.md](ITS-SECURITY-DATA-FLOW.md). After dependency installation, `npm run demo:local` starts the local signed simulator and Worker. Do not publish simulator endpoints.
+
 ## How instructors and students use the bridge
 
 The bridge connects a Canvas activity link to an approved external website without sending raw Canvas student IDs or names to that site. **Canvas controls assignment availability and due dates; the bridge controls verified launches and the pseudonymous identifiers supplied to the destination.** This is a development prototype, not an approved production service.
