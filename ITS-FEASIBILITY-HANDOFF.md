@@ -1,76 +1,106 @@
-# ITS feasibility inquiry — LTI Link Bridge (test-only)
+# LTI Link Bridge — ITS technical feasibility and test handoff
 
-**Status:** Request for a technical feasibility conversation, not a production registration or institutional security approval. No live student records, institutional credentials, or university-controlled Cloudflare resources have been used to validate this implementation.
+**Project owner:** Josh Pasek, University of Michigan.  
+**Requested activity:** A limited, synthetic-account compatibility test in Canvas, subject to ITS authorization.
 
-## Test installation materials
+## Purpose and requested ITS involvement
 
-See [pilot runbook](ITS-PILOT-RUNBOOK.md) and [security/data-flow worksheet](ITS-SECURITY-DATA-FLOW.md). The generated Canvas developer-key JSON is served at `/lti/config.json` on an approved deployed host; it requests no service scopes and uses anonymous privacy. The restricted pilot requests section IDs via a signed Canvas custom field, not a REST token. Browser-bound state is mandatory in this profile; Canvas Platform Storage is implemented as the alternative to cookies when advertised, with a fail-closed full-window retry path. Real Canvas acceptance remains required. No hosted URL or real Canvas test is claimed.
+LTI Link Bridge is a faculty-developed LTI 1.3 tool that lets instructors connect Canvas assignments and modules to external learning activities while forwarding pseudonymous identifiers. This makes it possible to associate activity results with students without sending their names, email addresses or raw Canvas identifiers to the external activity.
 
-## The specific question for ITS
+The implementation has passed signed simulator and browser integration tests. The remaining technical question is whether it works with an actual university Canvas installation.
 
-Would the university permit and support an **isolated, synthetic-account Canvas test** of a custom LTI 1.3 external tool that verifies Canvas launches and forwards pseudonymous URL identifiers to instructor-approved external activities? If so, which Canvas test environment, developer-key provisioning pathway and institutional security/privacy contacts should be used?
+**ITS is being asked to act as the Canvas-side test administrator, not as a software developer, hosting operator or ongoing support provider.** No direct Canvas developer access for the faculty developer is requested. The project owner will prepare the tool-side deployment, provide installation materials, investigate failures and make any necessary code changes.
 
-For current claims and the explicit difference between unrestricted and pilot features, see [status](docs/STATUS-AND-ROADMAP.md), [feature matrix](docs/FEATURES.md), [architecture](docs/ARCHITECTURE.md) and [release checklist](docs/RELEASE-CHECKLIST.md). All engineering PRs through #13 are merged; no external Canvas deployment or acceptance is claimed.
+This is a request for a controlled technical test, not production registration, permission to process real student records, or institutional security approval.
 
-## Intended instructor / student workflow
+## Division of responsibilities
 
-1. A course instructor opens the tool in Canvas and uses LTI Deep Linking to create an activity pointing to a preapproved HTTPS destination.
-2. For the **restricted pilot**, the instructor chooses an activity title, course- or activity-scoped pseudonym, repeat-visit policy (reuse or new generation), optional signed/manual section mapping and outgoing field names. The unrestricted application's single-use, deployment-wide scope, live-code, callback and fixed-metadata options are **disabled** in this pilot.
-3. A student launches from Canvas. The Worker verifies the signed LTI 1.3 token, enforces the configured reuse/class-code policy, persists a pseudonymous launch/audit row, and redirects the browser to the approved destination.
-4. An instructor views course-scoped launch history and can export pseudonym/identity mappings for authorized offline joining with externally obtained activity results. The tool does **not** automatically establish that the destination loaded, that the student completed work, or that the student attended class.
+| Stage | ITS / authorized Canvas administrator | Project owner |
+| --- | --- | --- |
+| Agree test boundary | Identify an authorized nonproduction Canvas environment and any prerequisites for connecting a synthetic-only external tool | Arrange an acceptable isolated HTTPS Worker and D1 database; satisfy applicable prerequisites |
+| Prepare registration | Provide the nonsecret platform issuer, authorization endpoint, JWKS URL and permitted return origins | Configure the bridge, generate tool keys, verify HTTPS endpoints and supply developer-key JSON |
+| Install tool | Create a test LTI 1.3 developer key and install it in an isolated test course; communicate client and deployment IDs | Configure the matching registration and confirm readiness |
+| Exercise Canvas | Use a synthetic instructor and two synthetic students in distinct sections; perform or observe the checks below | Provide the approved test destination, expected outputs and diagnostic support |
+| Resolve problems | Report observed behavior and any relevant sanitized Canvas errors; repeat affected checks if feasible | Diagnose and correct the application; provide revised deployment and retest instructions |
+| Conclude | Record whether the integration works, what remains untested and any institutional prerequisites for a subsequent trial | Document findings, remove test data as agreed and maintain the application |
 
-## Technical components / trust boundaries
+ITS retains control of its Canvas developer key and test environment throughout. The project owner does not need a Canvas REST token, service scopes, Canvas administrator credentials or access to production student records. The proposed test does not require ITS to modify source code.
 
-- **Canvas -> Worker:** LTI 1.3 OIDC and RS256 JWT verification (nonce, issuer, audience, deployment, role and course checks); Deep Linking return is a signed response to a validated Canvas origin.
-- **Worker:** Cloudflare Workers + TypeScript. Exact LTI registered endpoints: `/lti/login`, `/lti/launch`, and `/lti/jwks`. Canvas origins must be explicitly allowlisted. Remote JWKS must use HTTPS (except local simulator).
-- **D1:** Stores issuer/deployment metadata, pseudonym-related launch history, original Canvas LTI subject, optional name/email, instructor access records, sections, and protected identity mapping exports. These are **FERPA-relevant** records even though student identifiers forwarded outward are pseudonymous.
-- **Worker -> external activity:** HTTPS redirect to a configured/allowlisted destination with selected URL query fields (stable keyed pseudonyms and/or unique visit identifiers). Current releases capture the ordered outbound query fields with the launch evidence. URL identifiers can be logged by the destination and are not passwords or bearer credentials.
-- **Optional feature, not necessary for feasibility pilot:** A destination server can report its own arrival events using a separate server-held per-link secret. These events are recipient assertions, not independent proof of completion.
-- **Credentials:** HMAC/session secrets and private signing JWK belong in Cloudflare Worker Secrets. A separate Canvas API credential is optional only if ITS approves section membership lookup.
+## Before testing
 
-## What the current automated evidence does and does not show
+**The live test endpoint is not yet provisioned.** Once the permitted hosting arrangement is established, the project owner will supply a verified HTTPS base URL and its public registration configuration. No actual Canvas registration or authorized Cloudflare deployment has yet been validated.
 
-**Tested in repository CI / signed local Canvas simulator:** LTI state, nonce, roles, issuer/audience/deployment checks; signed Deep Linking response; one-use state rejection; pseudonym scope; launch/generation and section behavior; identity export controls; outbound redirect persistence and destination policy. Both CI and Local LTI Integration passed on the prior merged baseline, including cross-site Chromium/Playwright WebKit storage and embedded Deep Linking tests; this remains **synthetic browser evidence**, not actual Canvas/Safari/mobile acceptance.
+The proposed registration uses the following endpoints on that host:
 
-**Not yet tested on institutional Canvas:** real developer key, institution-specific deployment IDs, course sections, Canvas REST versus LTI identifier mapping, actual Safari behavior, mobile app launch, LMS role semantics, course copy/reuse, institution-approved Cloudflare deployment, load and penetration testing.
+| Endpoint | Function |
+| --- | --- |
+| `/lti/config.json` | Generated Canvas developer-key JSON |
+| `/lti/login` | OIDC login initiation |
+| `/lti/launch` | Signed LTI launch and Deep Linking |
+| `/lti/jwks` | Public tool signing keys |
+| `/health` | Basic service health |
 
-## Smallest reasonable pilot
+The developer-key configuration requests anonymous privacy, no Canvas service scopes, course navigation, assignment selection and link selection. Section membership is requested via the signed custom substitution `$Canvas.course.sectionIds`, with instructor-managed mapping as a fallback. Detailed registration and verification steps are in the [pilot runbook](ITS-PILOT-RUNBOOK.md).
 
-- ITS-approved isolated Cloudflare Worker and D1 on a nonproduction hostname, with synthetic students and instructors only.
-- One Canvas test course and 2+ synthetic student accounts (at least two sections); one instructor.
-- LTI Deep Linking enabled, with `/lti/login`, `/lti/launch`, `/lti/jwks` registered.
-- One approved HTTPS destination that displays received non-secret query parameters.
-- No Canvas REST credential requested: use the signed section substitution, with manual mappings as a fallback.
-- ITS specifies an approved hostname/origin, key custody, test data terms and appropriate security/privacy reviewers.
+## What the tool does in Canvas
 
-**Go/no-go evidence:** Demonstrate successful signed launch, redirect and durable log; demonstrate denied access for a student to instructor mapping CSV; demonstrate denied cross-course access and replay; prove no raw Canvas IDs/names/emails reach destination; verify section pseudonyms and actual section memberships using synthetic accounts; document browser behavior and return URL. Stop on unexpected identifiers, leakage of credentials, cross-course access, logging failures, or unauthorized data.
+1. An instructor opens the course dashboard or selects the tool through Canvas Deep Linking, creates a link to an approved HTTPS activity and selects which pseudonymous fields to forward.
+2. Canvas publishes and schedules the resulting assignment or module link using its normal controls.
+3. A student launches the link. The bridge verifies the signed LTI token, applies the configured repeat-visit policy, durably records the launch and redirects to the activity with the selected pseudonymous query parameters.
+4. The instructor reviews course-scoped launch history and exports protected mappings for offline association with independently collected activity results.
 
-## Explicit deferred product scope
+The restricted pilot allows course- or activity-scoped identifiers and repeat visits with either stable or new generations. It disables single-use launches, deployment-wide student identifiers, live classroom codes, fixed metadata and destination arrival callbacks. It does not write grades, collect survey responses or establish that an external activity was completed.
 
-The following items are **not required for the initial technical compatibility question** and should not be described as implemented: persistent balanced/independent study-group randomization and shared pools; instructor self-service reset of exhausted single-use attempts; ordinary non-LTI click links; an institutional accessibility audit. The initial pilot can test authenticated LTI launches with pseudonymous fields and current CSV exports without these additions. If ITS requires any of these before test registration, they become specific follow-up requirements rather than unstated assumptions.
+## Canvas-side test procedure
 
-**Current known architectural limitation:** A once-per-student link is consumed when the bridge issues a durable redirect, even if the external destination later fails to load. Use repeat-visit mode for the synthetic pilot, not the single-use setting, until an instructor recovery flow is designed.
+The following is the proposed minimum test. ITS may perform the checks directly or observe them in a joint session. The project owner will prepare the corresponding tool-side configuration and expected results.
 
-## Specific questions to send ITS
+| Check | Action in Canvas | Expected result |
+| --- | --- | --- |
+| Installation | Register the supplied JSON and open the tool as a synthetic instructor | Course dashboard opens without an authentication error |
+| Assignment Deep Linking | Select the tool when creating an external-tool assignment; configure and save a test activity | Canvas accepts the signed response and creates a usable resource link |
+| Module Deep Linking | Add an activity through the module external-tool selector | The selected activity can be placed and launched |
+| Student launch | Open the published link as synthetic student A | Approved destination opens with selected pseudonyms; a corresponding durable launch appears in the instructor dashboard |
+| Repeat visit | Launch again as student A | Stable user code within its configured scope; distinct launch ID; generation follows the selected reuse policy |
+| Student and section separation | Launch as student B in another section | Distinct student pseudonym and appropriate section pseudonym; no raw Canvas identifiers, names or email in outgoing parameters |
+| Instructor authorization | Inspect the course dashboard/export as instructor; attempt access as student | Instructor can access the course records; student cannot access protected mappings |
+| Course isolation | If a second synthetic course is available, attempt to access the first course's protected records from it | Access denied |
+| Browser compatibility | Repeat an embedded launch and instructor Deep Linking with third-party cookies blocked; test supported browsers including Safari and Canvas mobile where feasible | Valid launches succeed through supported browser binding; failures are safe and diagnosable |
+| Failure handling | With the project owner, exercise a replay or invalid launch and an unapproved destination | No unauthorized redirect or protected data disclosure |
 
-1. Is an institution-approved *test* LTI 1.3 developer key and Deep Linking workflow available for a faculty-developed tool, and which office provisions it?
-2. Does ITS prefer Canvas test/beta or an isolated sandbox course and what exact issuer, authorization and JWKS origins should be expected?
-3. Does the test instance provide the signed `$Canvas.course.sectionIds` substitution and correct role/section claims? The optional Canvas REST ID conversion is **not part of the pilot permission request**.
-4. Is Cloudflare Workers/D1 acceptable in principle for a synthetic-only trial? If so, who must approve account ownership, storage geography, records, key management, incident response and vendor/data-processing terms?
-5. Should the tool avoid retaining name/email, or restrict identity CSV exports to particular teaching roles? What institution-specific data retention/deletion/backup policy is required?
-6. Are there required Canvas iframe, top-level browser session, accessibility, Canvas mobile or institutional branding constraints?
-7. What technical/security evidence would ITS require before moving from a synthetic pilot to a later approved limited course trial?
+For the first pass, prioritize installation, assignment Deep Linking, instructor access and two student launches. Additional browser, module, course-isolation and negative tests can follow if the basic integration works. Record untested cases explicitly rather than treating them as passed.
 
-## Pointers
+**Reporting:** A pass/fail/not-tested result, browser and Canvas environment, short description of the behavior, and any sanitized failure-reference ID are sufficient for the project owner to investigate. Do not transmit raw JWTs, credentials, private keys or student identity exports through email or GitHub.
 
-- Technical design, deployment prerequisites, migration checklist and registration commands: [ITS-INTEGRATION.md](ITS-INTEGRATION.md).
-- Prior risk register and unvalidated assumptions: [ITS-PRE-REVIEW-AUDIT.md](ITS-PRE-REVIEW-AUDIT.md).
-- Instructor/student walkthrough: [README.md](README.md).
-- Offline deployment checks: `npm run preflight -- --config <approved-config> --registration <non-secret-registration>`.
-- CI: `.github/workflows/ci.yml`, `.github/workflows/integration.yml`.
+Stop the test if real student records enter the test database, raw Canvas identity fields or credentials reach the destination, unauthorized access succeeds, replay is accepted, or a failed durable write still produces a redirect.
 
-**No university credentials, Canvas registrations, live student data, or actual institutional security acceptance are represented by this document.**
+## Technical and data-handling boundaries
 
-The optional [hosted signed review demo](ITS-HOSTED-DEMO.md) has a separate deployment package, fixed synthetic identities, and access gating. It is not an institutional Canvas installation, and no live demonstration URL has been verified.
+- **Canvas to bridge:** LTI 1.3 OIDC and RS256 JWT verification, including issuer, audience, deployment, nonce, state, role and course checks. Deep Linking returns a signed response to a registered Canvas origin.
+- **Bridge:** TypeScript on Cloudflare Workers, with D1 persistence. Browser binding uses a secure state cookie or Canvas Platform Storage when advertised; instructor tools have a first-party continuation path.
+- **Protected data:** The restricted pilot retains opaque LTI subjects and course/placement mappings, pseudonyms, launch history and instructor audit records, but suppresses name/email storage. These mappings are privacy-relevant even when the forwarded identifiers are pseudonymous.
+- **External destination:** Receives only selected correlation parameters through an HTTPS redirect. These values are not passwords, authentication tokens or proof of completion.
+- **Secrets:** Tool signing and HMAC/session keys remain in Worker Secrets. No Canvas REST credential is required.
+- **Retention:** Synthetic-only isolated storage; educational-record deletion settings, backups, operational ownership and any subsequent real-data policy require separate agreement.
 
-For this stage, the requested decision is limited to a synthetic compatibility trial. Formal security/accessibility documentation can be completed against the applicable ITS forms after confirming the hosting owner and assessment expectations. No authorization to handle real records is requested.
+See the [architecture](docs/ARCHITECTURE.md), [security and data-flow worksheet](ITS-SECURITY-DATA-FLOW.md) and [operations review](ITS-OPERATIONS-AND-REVIEW.md) for details.
+
+## Existing evidence and remaining limitations
+
+Repository CI has tested signed LTI launches, Deep Linking, replay rejection, pseudonym scopes, section mapping, protected exports, durable recording, destination restrictions and cross-site Chromium/Playwright WebKit Platform Storage. These are synthetic-platform tests, not evidence of actual university Canvas compatibility.
+
+Actual Canvas registration, section substitution, role semantics, course copying, Safari/mobile behavior and institutional hosting remain unverified. Manual accessibility assessment, application security/load testing and formal privacy/security approval also remain outstanding. Broader product features such as experimental randomization, ordinary non-LTI links and instructor reset of exhausted single-use attempts are outside this test.
+
+## Outcome of the feasibility test
+
+The desired outcome is a documented determination of whether the tool can be registered and used for its core workflow in an isolated Canvas course, together with any reproducible integration failures or constraints. A successful test would inform a separate decision about further review or a limited course trial; it would not authorize production use.
+
+The project owner remains responsible for development, deployment preparation, remediation and documentation. Any institutional approval, hosting constraints or required review referrals remain subject to ITS processes.
+
+## Supporting materials
+
+- [Pilot installation runbook](ITS-PILOT-RUNBOOK.md) — detailed registration and test steps.
+- [Feature and permission matrix](docs/FEATURES.md) — full application versus restricted pilot.
+- [Project status](docs/STATUS-AND-ROADMAP.md) and [release checklist](docs/RELEASE-CHECKLIST.md) — current evidence and outstanding responsibilities.
+- [README](README.md) — instructor workflow and local signed simulator.
+- [Optional hosted synthetic demonstration](ITS-HOSTED-DEMO.md) — separate from Canvas; no live demonstration URL has yet been verified.
