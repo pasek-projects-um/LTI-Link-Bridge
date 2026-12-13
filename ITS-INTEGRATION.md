@@ -1,4 +1,6 @@
-# ITS integration and security review (DRAFT — NOT READY FOR APPROVAL)
+# ITS integration and security review (detailed technical worksheet)
+
+**Status, December 12, 2026:** a locally tested implementation and restricted synthetic pilot profile, **not** an authorized hosting deployment, real Canvas acceptance or production approval. This file also describes **unrestricted features not enabled in the pilot**; use the [status](docs/STATUS-AND-ROADMAP.md), [feature matrix](docs/FEATURES.md), [architecture](docs/ARCHITECTURE.md) and [release checklist](docs/RELEASE-CHECKLIST.md) to avoid mistaking optional features for requested ITS permissions.
 
 ## Purpose
 LTI Link Bridge brokers Canvas-authenticated launches of instructor-configured allowlisted external activities, provides stable HMAC-keyed pseudonyms, and maintains per-launch audit history and course-limited mapping exports.
@@ -30,7 +32,9 @@ Cloudflare Workers + D1, region/account-dependent location. The instructor dashb
 
 The registration's exact OIDC authentication origin is permitted by default; if the authorized Canvas Deep Linking callback uses a different origin, configure the exact additional origin in `deployments.deep_link_return_origins` before testing. Wildcard return hosts and arbitrary instructor-provided callback origins are rejected. Loopback HTTP is permitted only in explicitly configured local simulation.
 
-## Canvas enrollment API integration
+## Canvas enrollment API integration — unrestricted mode only
+
+**Do not request this credential for the restricted pilot.** The pilot uses signed `$Canvas.course.sectionIds` and instructor-managed mappings, not a Canvas REST token or service scope. The pathway below would require a separate, future institutional assessment and verification of LTI/REST identifier correspondence.
 
 Optional per-deployment Canvas section lookup is implemented but not yet validated against a real Canvas instance. ITS should set `deployments.canvas_api_origin` to the exact trusted Canvas origin and provision `CANVAS_API_TOKENS` as a Worker Secret containing a JSON object mapping internal deployment IDs to separate Canvas bearer credentials. No token is sent to students or destination websites. Confirm that `GET /api/v1/courses/{course_id}/enrollments?user_id={user_id}&type[]=StudentEnrollment` is available with the approved account permissions and that LTI context/user IDs correspond to Canvas REST IDs. No wildcard API hosts, redirects, or arbitrary API origins are permitted.
 
@@ -82,21 +86,17 @@ Changes completed after the dated adversarial audit include: explicit Canvas fra
 Required schema changes include `0013_forwarding_configuration.sql` and `0014_outbound_evidence.sql`, in addition to earlier migrations. Never assume the current main branch has been registered with university Canvas.
 
 ## Testing and approval checklist
-- [x] Implement local test-key Canvas simulator and automated OIDC, replay, launch, Deep Linking and authorization tests (Cloudflare CI).
-- [ ] Extend test suite and perform Canvas browser validation with university test environment.
-- [ ] Resolve third-party cookie behavior under Canvas iframe restrictions.
-- [x] Add explicit registered-origin validation for Deep Linking callbacks.
-- [ ] Validate Canvas placement and actual institutional return URL with ITS.
-- [ ] Obtain ITS-approved, least-privilege Canvas API credential and validate section enrollment query, pagination, API IDs and revocation.
-- [ ] Verify course and instructor access isolation under adversarial scenarios.
-- [x] Implement cursor-streamed complete CSV exports, CSV formula neutralization and identity-export audits.
-- [ ] Load-test institutional-scale exports and confirm institution-approved audit retention.
-- [ ] Approve explicit `RETENTION_ENABLED`, launch/identity/audit retention intervals, legal holds and handling of backups prior to any real deletion.
-- [ ] Review who can generate and hold per-link destination callback credentials, server-to-server arrival event reliability, retention and incident response.
-- [ ] Review FERPA classification, institutional vendor agreement, data residency, retention, breach reporting and incident response.
-- [ ] Conduct dependency/security assessment and network testing.
-- [ ] Register in institutional test Canvas and validate without production student data.
-- [ ] Review final deployment and ITS approval.
+
+- [x] Signed local OIDC/Deep Linking simulator; replay and cross-course authorization tests; D1 generation/launch/CSV evidence.
+- [x] Signed section substitution, restricted pilot profile with suppressed name/email and no Canvas REST token/service scopes.
+- [x] Chromium and Playwright WebKit cross-site Platform Storage, embedded instructor continuation and malicious/invalid proof/replay tests.
+- [x] Committed lockfile, `npm ci`, runtime and full npm audit in CI, limited axe/focus checks and dry-run demo Worker builds.
+- [ ] Obtain authorized test-only HTTPS Worker/D1, secrets/operator and data handling plan; verify live endpoints, distinct demo resources if used.
+- [ ] Validate actual Canvas role/section substitutions, assignment and module Deep Linking, course copies, real Safari/mobile and authorized test students.
+- [ ] Complete human accessibility review, hosting/privacy/retention security assessment, load/incident/backup/restore and appropriate HECVAT/VPAT documents.
+- [ ] Gain separate institutional permission **before using real student records**.
+
+The authoritative action/ownership list is [docs/RELEASE-CHECKLIST.md](docs/RELEASE-CHECKLIST.md) and [issue #11](https://github.com/pasek-projects-um/LTI-Link-Bridge/issues/11). Optional REST tokens, arrival callbacks and live codes are **not** prerequisites for the restricted pilot.
 
 ## Controlled Canvas test registration — handoff procedure
 
@@ -104,11 +104,11 @@ Required schema changes include `0013_forwarding_configuration.sql` and `0014_ou
 
 1. ITS identifies a Canvas **test or beta environment**, its exact LTI issuer, OIDC authorization URL, JWKS URL, a test course, and two or more synthetic test users (instructor and students in different sections). Confirm test Canvas data policy before using any accounts.
 2. ITS approves an isolated Cloudflare test Worker and D1 database, a public HTTPS hostname, data location, retention plan, and who may administer credentials. Create independent random secrets for `HMAC_KEY_V1`, `SESSION_SECRET`, and `TOOL_PRIVATE_JWK` (RSA private JWK). Store as Worker secrets; never send them through email, issues, PRs or this handoff file.
-3. Copy `config/test-wrangler.example.json` outside the repository, replace placeholders, and run `npm run preflight -- --config <path>`. **Do not deploy using the repository's local simulator `wrangler.jsonc`.** The preflight rejects localhost, the placeholder D1 UUID, plaintext secrets in vars, and development-only HTTP.
+3. Copy `config/test-wrangler.example.json` into a gitignored `pilot.json` **at the repository root** (paths for `src/` and `migrations/` are repository-relative), replace placeholders, and run `npm run preflight -- --config <path>`. **Do not deploy using the repository's local simulator `wrangler.jsonc`.** The preflight rejects localhost, the placeholder D1 UUID, plaintext secrets in vars, and development-only HTTP.
 4. Obtain a Canvas developer-key registration for LTI 1.3 with tool login `https://<test-host>/lti/login`, launch `https://<test-host>/lti/launch`, tool JWKS `https://<test-host>/lti/jwks`, Deep Linking enabled, and an instructor placement. Complete `config/canvas-test-registration.example.json` with **non-secret identifiers only**; run `npm run preflight -- --config <path> --registration <path>`.
 5. Deploy the Worker only after institutional approval. Apply all D1 migrations to the **test database**, provision the approved deployment registration in D1, and confirm the JWKS endpoint serves the public key matching the private signing secret. The test Canvas developer key and tool deployment must match the issuer/client/deployment tuple exactly.
-6. If ITS approves section resolution, provision `CANVAS_API_TOKENS` as a secret keyed by internal deployment ID, set the deployment's `canvas_api_origin`, and confirm `/api/v1/courses/{course_id}/enrollments` is accessible using a least-privilege credential. Section mapping remains optional.
-7. Test the following **in Canvas UI**: instructor launches dashboard; Deep Linking adds an approved HTTPS activity; two synthetic students launch; repeat launches yield separate UUIDs but stable course-scoped pseudonyms; students cannot access instructor dashboard/identity CSV; instructor can see individual launches and export; automatic and manual sections behave correctly; destination callback reports an arrival distinctly from a redirect; an invalid link and replay fail safely.
+6. Request the signed `$Canvas.course.sectionIds` substitution and test instructor-managed section mapping. **No Canvas REST token or `canvas_api_origin` in the restricted pilot.**
+7. Test the following **in Canvas UI**: instructor launches dashboard; Deep Linking adds an approved HTTPS activity; two synthetic students launch; repeat launches yield separate UUIDs but stable course-scoped pseudonyms; students cannot access instructor dashboard/identity CSV; instructor can see individual launches and export; automatic and manual sections behave correctly; the pilot does not require a destination callback; an invalid link and replay fail safely.
 8. Record observed results and browser/version, iframe vs top-level behavior, Canvas environment, permissions, and a security review sign-off. Disable/revoke test credentials after testing if no further work is authorized.
 
 ### Acceptance criteria and stop conditions
@@ -120,7 +120,7 @@ Required schema changes include `0013_forwarding_configuration.sql` and `0014_ou
 - Approved Canvas test/beta environment, LTI developer-key and deployment IDs, and permission to configure a test course.
 - Approved Cloudflare test account, D1 location, HTTPS hostname and responsible administrator.
 - Test-only instructor/student accounts, section assignments and a test destination URL.
-- Optional Canvas enrollment API credential and approved permissions.
+- No Canvas enrollment API credential is requested for this restricted pilot; optional REST access requires a separate later authorization.
 - FERPA/privacy, retention and security contacts for test approval.
 
 **Never paste Canvas API tokens, Worker signing keys or actual student records into GitHub issues or documentation.**

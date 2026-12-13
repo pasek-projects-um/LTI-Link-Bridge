@@ -1,14 +1,16 @@
 # LTI Link Bridge
 
-A **work-in-progress** institution-agnostic LTI 1.3 Canvas tool for linking to instructor-approved external activities with keyed pseudonyms and durable per-launch logs. Cloudflare Workers + D1 + TypeScript. Not yet suitable for storing real student records or for institutional registration.
+A **locally tested Canvas LTI 1.3 external-activity bridge**, built with Cloudflare Workers, D1 and TypeScript. It authenticates signed Canvas launches, issues selected keyed pseudonyms instead of raw Canvas identifiers, records launch attempts/issued redirects and supports protected instructor exports. A **restricted synthetic-only** institutional pilot is prepared, but the system is **not publicly deployed, verified against real Canvas, or approved for real student data**.
 
-For an initial institutional feasibility conversation, start with [ITS-FEASIBILITY-HANDOFF.md](ITS-FEASIBILITY-HANDOFF.md). It identifies what has been tested locally and exactly which Canvas and privacy questions remain with ITS.
+**Start here:** [current status and documentation map](docs/STATUS-AND-ROADMAP.md) · [complete feature/profile matrix](docs/FEATURES.md) · [architecture and trust boundaries](docs/ARCHITECTURE.md) · [who must do what next](docs/RELEASE-CHECKLIST.md).
 
-For preliminary security/compliance and operations evidence see [ITS-OPERATIONS-AND-REVIEW.md](ITS-OPERATIONS-AND-REVIEW.md). For a restricted synthetic test, see [ITS-PILOT-RUNBOOK.md](ITS-PILOT-RUNBOOK.md) and [ITS-SECURITY-DATA-FLOW.md](ITS-SECURITY-DATA-FLOW.md). After dependency installation, `npm run demo:local` starts the local signed simulator and Worker. Do not publish simulator endpoints.
+**ITS-facing documents:** [feasibility inquiry](ITS-FEASIBILITY-HANDOFF.md), [synthetic pilot runbook](ITS-PILOT-RUNBOOK.md), [data-flow/privacy worksheet](ITS-SECURITY-DATA-FLOW.md) and [operations/assessment worksheet](ITS-OPERATIONS-AND-REVIEW.md). A signed **local-only** simulator runs with `npm ci && npm run demo:local`; the [independent hosted-review demo](ITS-HOSTED-DEMO.md) still needs approved hosting and has **no verified public URL**. Never publish the localhost simulator.
 
 ## How instructors and students use the bridge
 
 The bridge connects a Canvas activity link to an approved external website without sending raw Canvas student IDs or names to that site. **Canvas controls assignment availability and due dates; the bridge controls verified launches and the pseudonymous identifiers supplied to the destination.** This is a development prototype, not an approved production service.
+
+**The workflows below describe the unrestricted development features.** The institutional **restricted pilot** intentionally disables one-use launches, global cross-course identifiers, live codes, fixed metadata and arrival callbacks; TA/admin-only export access is disallowed. Consult [the feature matrix](docs/FEATURES.md) when configuring a synthetic test.
 
 ### Instructor: set up an activity
 
@@ -102,7 +104,7 @@ The instructor dashboard and launch CSV include the generation ID. Older links a
 
 ## Important current limitations
 
-This is **not a completed or security-reviewed LTI installation**. Local signed Canvas simulator and integration tests are now available. institutional Canvas API token provisioning, institution-specific destination-server integration, identity administration beyond manual section mappings, additional iframe/browser compatibility testing, institutional provisioning, approved retention policy and production validation remain unfinished. The dashboard shows timestamps in the instructor browser's local time zone (with a UTC fallback) and uses 100-row paging; CSV exports retain UTC and stream with keyset pagination rather than truncating at 100,000 rows. Resource placement binding is now checked against prior mappings, including concurrent initial launches, but behavior with actual Canvas course-copy operations still requires testing in a registered Canvas development environment. **Never put production credentials or student data into this initial implementation.**
+This is **not an institutionally reviewed or deployed Canvas installation**. The signed simulator, cross-site Chromium/Playwright WebKit tests, Platform Storage support, signed section-claim mapping and restricted test profile are implemented. **The pilot does not request a Canvas REST token**; REST lookup is optional nonpilot functionality whose actual LTI-versus-Canvas REST identifier mapping remains unverified. Authorized HTTPS hosting, real Canvas/Safari/mobile acceptance, human accessibility/security/privacy review, operational ownership, backup/retention policy and real student deployment remain outstanding. The dashboard shows timestamps in the instructor browser's local time zone (with a UTC fallback) and uses 100-row paging; CSV exports retain UTC and stream with keyset pagination rather than truncating at 100,000 rows. Resource placement binding is now checked against prior mappings, including concurrent initial launches, but behavior with actual Canvas course-copy operations still requires testing in a registered Canvas development environment. **Never put production credentials or student data into this initial implementation.**
 
 ## Controlled institutional test readiness
 
@@ -131,6 +133,9 @@ Each accepted, authorized resource launch has its own UUID. Identical token retr
 - `src/crypto.ts`: cryptography, JWT verification and signing.
 - `src/index.ts`: Worker HTTP routes, verification, instructor tools, persistence.
 - `src/links.ts`: destination validation and query construction.
+- `src/canvas-config.ts`: Canvas developer-key JSON and signed section IDs.
+- `src/platform-storage.ts`: cross-site browser Platform Storage exchange.
+- `src/demo-platform.ts`: independent signed synthetic-review platform (not Canvas).
 - `migrations/`: D1 schema.
 - `simulator/`: signed local Canvas simulator and test-key setup.
 - `browser/`: optional destination-side activity instrumentation helper.
@@ -150,13 +155,13 @@ The simulator uses test RSA signing keys and exercises the real OIDC and LTI ver
 
 This is a *test platform*, not a Canvas UI clone. Never expose the simulator keys or enable `ENABLE_LOCAL_HTTP` for a real institutional installation.
 
-## Browser session fallback
+## Browser state, Platform Storage, and instructor continuation
 
-Canvas iframes may block cross-site cookies. After verified instructor authentication, a new-tab link uses a one-time D1 continuation ticket (five-minute expiry) to issue a top-level Secure, HttpOnly, SameSite=Lax cookie. Replay is rejected. This path has automated local coverage, but still needs testing across institutional browsers.
+When a Canvas iframe blocks cross-site cookies, the bridge supports LTI Platform Storage: an exact-origin, matching-frame request for a server-derived browser proof bound to its one-use D1 state. Otherwise it uses a Secure HttpOnly SameSite=None OIDC state cookie. Instructor tools open using a one-time top-level continuation ticket; Platform Storage-based launches additionally require explicit first-party confirmation. Chromium and Playwright WebKit synthetic cross-site tests passed, but **real Canvas/Safari/mobile validation is still required**.
 
 ## Instructor-managed sections
 
-Course dashboards link to **Manage sections**. An authorized instructor can map verified, previously observed Canvas user IDs to multiple section IDs, or remove instructor-created memberships. The record is explicitly marked as manually supplied; Canvas API section verification remains an integration task. The default forwarded section is the first section in lexicographic ID order. Unresolved sections are omitted unless the link requires them.
+Course dashboards link to **Manage sections**. An authorized instructor can map verified, previously observed Canvas user IDs to multiple section IDs, or remove instructor-created memberships. The record is explicitly marked as manually supplied. The restricted pilot requests signed numeric section IDs through `$Canvas.course.sectionIds`; instructor mappings take priority. Optional Canvas REST verification is **not requested** for the pilot. The default forwarded section is the first section in lexicographic ID order. Unresolved sections are omitted unless the link requires them.
 
 ## Instructor-local times without altering UTC records
 
@@ -201,7 +206,9 @@ Events may be `opened`, `started`, `submitted`, or `finished`. The server checks
 
 A signed LTI Deep Linking request is additionally restricted to return to the registered platform authentication origin or an exact explicitly configured origin in the deployment's `deep_link_return_origins` field (comma-separated, origin-only). Unrelated HTTPS sites and callback URLs containing credentials/fragments are rejected before creating an instructor session. This protects against forwarding a signed Deep Linking response to an arbitrary external site. The local Canvas simulator uses the loopback platform origin. Configure authorized non-authentication Canvas return origins explicitly with ITS rather than permitting wildcard domains.
 
-## Optional Canvas section resolution
+## Optional Canvas REST section lookup (nonpilot)
+
+**Not used in the restricted Canvas pilot.** Signed `$Canvas.course.sectionIds` plus instructor-maintained mapping avoids requesting a REST credential. The legacy optional REST path described below is implemented only for unrestricted mode and has **not** been validated against the actual university's LTI-to-REST identifiers or permissions.
 
 Canvas section lookup can be enabled **per LTI deployment**, without sending raw student identities to the destination activity. Set `deployments.canvas_api_origin` to the **exact trusted Canvas origin** (for example `https://canvas.example.edu`, not a full API path) and provision a separate narrowly scoped Canvas access token in the Workers secret `CANVAS_API_TOKENS`, a JSON object keyed by internal deployment ID, e.g. `{"deployment-1":"<institution-managed-token>"}`. The JSON secret must never be checked into Git. No API call occurs unless both the origin and the token are configured.
 
@@ -229,6 +236,6 @@ Deletion runs in bounded chunks (300 old launch events and 300 old identities pe
 
 During local development, run `npx wrangler dev --local --test-scheduled` and invoke `http://localhost:8787/cdn-cgi/local/scheduled?cron=0+5+*+*+*` to test the scheduled handler. The simulator seeds deliberately aged synthetic records and the integration suite confirms that those records are removed without affecting current launches or mapping entries. Do not enable scheduled-test endpoints for production traffic.
 
-## Remaining work before ITS review
+## Remaining deployment and approval gates
 
-Verify Canvas API access and enrollment filtering against an institution's real Canvas configuration, verify institution-specific Deep Linking return origins, integrate authenticated destination-side arrival reporting, develop institutional key-rotation and retention operations, add stricter export/audit controls, load testing, accessibility review and a vetted production deployment runbook. Do not deploy or register against Michigan Canvas without explicit authorization.
+The synthetic feasibility **code** is locally tested, including a separate hosted-review demo package. No approved public Worker/D1, live demonstration URL or ITS Canvas installation exists yet. Remaining work includes authorization for hosting and key custody, real Canvas and Safari/mobile browser tests, human accessibility and application security review, retention/FERPA/vendor assessment and operational ownership. See [the release checklist](docs/RELEASE-CHECKLIST.md) and [issue #11](https://github.com/pasek-projects-um/LTI-Link-Bridge/issues/11). Broader unimplemented product features are tracked under [issue #2](https://github.com/pasek-projects-um/LTI-Link-Bridge/issues/2). Do not register or use university Canvas student data without explicit authorization.
