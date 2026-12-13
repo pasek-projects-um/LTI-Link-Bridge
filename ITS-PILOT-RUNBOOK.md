@@ -54,3 +54,6 @@ See [ITS operational and review worksheet](ITS-OPERATIONS-AND-REVIEW.md) for inc
 Embedded storage-based instructor launches require an explicit first-party confirmation in the new tab before opening the builder/dashboard. This avoids relying on cookies set during an automatic cross-site redirect. Only the explicitly enabled HTTP loopback simulator can omit Secure on the top-level Lax instructor cookie; all HTTPS deployments retain Secure.
 
 The separate [hosted signed demonstration package](ITS-HOSTED-DEMO.md) can be deployed on two approved HTTPS origins with an independently isolated D1 and keys. It cannot be registered in real Canvas. The actual review and registration URLs remain pending authorized provisioning.
+
+## Authoritative status
+See [project status](docs/STATUS-AND-ROADMAP.md), [feature/pilot matrix](docs/FEATURES.md) and [release checklist](docs/RELEASE-CHECKLIST.md). This document applies to a **new restricted Canvas test Worker and D1**, not to the independent hosted review demo or the local simulator. No deployed URL has been verified.

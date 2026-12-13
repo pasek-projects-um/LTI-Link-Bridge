@@ -12,7 +12,7 @@
 | Audit | Redacted diagnostic event/reference/stage/code; audited identity CSV | Log access, retention and review owner |
 | Backups | Separate test DB; no exports outside approved storage; restore only into isolated test resources | Approved backup/restore/deletion policy and verified test |
 | Maintenance | Pinned commit, npm ci, CI and audit; maintainer fixes defects | Named responsible person and support channel |
-| Accessibility | Keyboard, automated scans and browser reflow checks; manual assistive-tech evaluation needed | Actual screen reader and mobile testing, ITS-approved attestation |
+| Accessibility | Keyboard/focus smoke tests, automated axe scans and narrow-viewport exercise; full reflow testing still outstanding | Actual screen reader, contrast, zoom/reflow and mobile testing, ITS-approved attestation |
 
 ## Incident and rollback procedure
 1. Stop test launches: disable the course's test LTI registration with ITS and disable the Worker route if disclosure or unsafe redirect is suspected. Do not redirect real users to simulator.

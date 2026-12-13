@@ -1,6 +1,6 @@
 # ITS pre-review adversarial audit — 2026-12-03
 
-**Target:** `main` at `b22b7eec543cabcc2b6e8d1037db4b9a2a2e0e0f`. This is a code/document review, **not** a penetration test, live Canvas/browser acceptance, security certification, or permission to process student data.
+**Historical snapshot, not current release status.** **Target:** `main` at `b22b7eec543cabcc2b6e8d1037db4b9a2a2e0e0f`. Numerous original findings have subsequently been addressed: multiple deployments, frame/origin restrictions, sanitized errors, signed sections, outbound snapshots, lockfile/audits and Platform Storage. Original line numbers and feature-gap claims refer exclusively to the December 3 commit. For accurate current statements consult [status](docs/STATUS-AND-ROADMAP.md), [features](docs/FEATURES.md), [architecture](docs/ARCHITECTURE.md), and [remaining gates](docs/RELEASE-CHECKLIST.md). This is a code/document review, **not** a penetration test, live Canvas/browser acceptance, security certification, or permission to process student data.
 
 ## Executive judgment
 
