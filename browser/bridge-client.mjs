@@ -1,7 +1,9 @@
 // Optional destination-side helper. Does not authenticate the user.
 // Host applications MUST authorize their own API requests independently.
-const VALID_CODE=/^[UCS]_[A-Za-z0-9_-]{16,}$/;
+const VALID_CODE=/^[UCSP]_[A-Za-z0-9_-]{16,}$/;
 const VALID_LINK=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$|^sim-[a-z0-9-]+$/i;
+// The activity attempt: 'stable-' reopens the same attempt, 'gen-' is new each visit.
+const VALID_GENERATION=/^(?:stable|gen)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const EVENTS=new Set(['page_opened','activity_started','submission_completed','activity_finished']);
 function param(search,name,validator) {
   const value=search.get(name);
@@ -18,8 +20,11 @@ export function readBridgeContext(input, names={}) {
   const section=param(search,name('section'),VALID_CODE);
   const link=param(search,name('link'),VALID_LINK);
   const launch=param(search,name('launch'),VALID_LINK);
+  const generation=param(search,name('generation'),VALID_GENERATION);
+  const live_session=param(search,name('live_session'),VALID_LINK);
+  const participation=param(search,name('participation'),VALID_CODE);
   const clean=(kind,value)=>value?.startsWith(kind+'_')?value:null;
-  return Object.freeze({user:clean('U',user),course:clean('C',course),section:clean('S',section),link,launch});
+  return Object.freeze({user:clean('U',user),course:clean('C',course),section:clean('S',section),link,launch,generation,live_session,participation:clean('P',participation)});
 }
 function safeEventName(event) {
   if(!EVENTS.has(event))throw new Error('Unsupported activity event');

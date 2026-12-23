@@ -8,13 +8,18 @@
 | Canvas Deep Linking, instructor link builder | Implemented | Enabled |
 | Canvas developer key JSON and JWKS | Implemented | Enabled on approved HTTPS host |
 | Canvas Platform Storage for blocked third-party cookies | Implemented, Chromium/WebKit simulator-tested | Available where platform supplies storage target; real Safari/Canvas unverified |
-| Instructor dashboard, protected course-scoped mapping/launch CSV | Implemented | Instructor role only; TA/admin-only roles denied |
+| Instructor dashboard, protected course-scoped mapping/launch CSV | Implemented | Instructor role only; teaching assistants and admin-only roles denied |
 | Stable pseudonymous student code | Deployment-, course-, or activity-scoped | **Course or activity only** |
 | Course and section pseudonyms | Implemented | Enabled; signed `$Canvas.course.sectionIds` and manual instructor mapping |
 | Optional Canvas REST enrollment API | Implemented, only synthetic-tested | **Disabled; no REST token requested** |
 | Unique launch ID, stored launch attempt and generation | Implemented | Enabled |
 | Once per student (one redirect) | Implemented | **Disabled** (destination failure would exhaust quota) |
 | Reopen same / create new generation on each visit | Implemented | Enabled |
+| Activity-attempt ID (`generation`) sent to the destination | Always sent; stable per student when the same generation is reopened | Always sent |
+| Role label on each launch; staff and Student View not counted as students | Implemented | Enabled |
+| Re-pointing a Canvas assignment to another activity | Confirmed by an instructor's first visit | Enabled |
+| Reusing an activity after a Canvas course copy | **Not implemented**; copied items explain this | Not implemented |
+| Editing, pausing or retiring an activity | **Not implemented** | Not implemented |
 | Instructor-selected outgoing parameter names | Implemented | Enabled |
 | Exact outgoing query-name/value snapshot in D1 | Implemented for new launches | Enabled |
 | Stable per-link participation pseudonym | Implemented | Available by field selection |

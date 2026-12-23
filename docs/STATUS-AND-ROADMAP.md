@@ -2,6 +2,8 @@
 
 **Reviewed December 12, 2026.** On review, **zero pull requests were open**; PRs #10, #12 and #13 have been squash-merged to `main`. GitHub Actions CI and Local LTI Integration passed on main `a4b72b8`. The open [product requirements (#2)](https://github.com/pasek-projects-um/LTI-Link-Bridge/issues/2) and [ITS release gates (#11)](https://github.com/pasek-projects-um/LTI-Link-Bridge/issues/11) are intentional and **not evidence of unmerged pull requests**. Old feature branches may remain as historical refs even after their PRs were squash-merged.
 
+**December 23, 2026:** a full code review compared the bridge with Canvas's published source. It corrected Deep Linking, new-tab launches, embedded launches to outside activities, teaching-assistant access and scheduled deletion. These corrections are tested in the simulator only; the browser tests for them run in CI. No real Canvas launch has taken place.
+
 **What is implemented:** A Cloudflare Worker + D1 service that authenticates Canvas-style LTI 1.3 launches, forwards instructor-selected keyed pseudonyms to allowlisted HTTPS destinations, durably records accepted launches and attempted clicks, signs Deep Linking responses, and offers course-scoped instructor dashboards and CSVs. The signed simulator and browser tests exercise that behavior locally. An optional isolated HTTPS demo *package* exists but is **not actually hosted**.
 
 **What is not established:** Any approved Cloudflare deployment, functioning public demo URL, actual Canvas registration/launch, real Safari or Canvas mobile validation, manual accessibility certification, formal HECVAT/VPAT, university security approval, or permission to process real student records. Do not tell ITS these have occurred.

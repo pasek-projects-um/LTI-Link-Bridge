@@ -2,6 +2,8 @@ name: Local LTI Integration
 on:
   push:
   pull_request:
+permissions:
+  contents: read
 jobs:
   simulator:
     runs-on: ubuntu-latest

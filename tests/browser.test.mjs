@@ -38,9 +38,8 @@ test('Chromium can launch signed student activity and instructor dashboard',asyn
 test('Chromium instructor can complete Deep Linking and return to simulator',async()=>{
  const context=await browser.newContext();
  try{
-  const page=await context.newPage();
-  await page.goto(sim+'/start?role=instructor&kind=deep');
-  const [builder]=await Promise.all([page.waitForEvent('popup'),page.getByRole('link',{name:'Create link'}).click()]);
+  const builder=await context.newPage();
+  await builder.goto(sim+'/start?role=instructor&kind=deep');
   await builder.getByRole('heading',{name:'Create external activity link'}).waitFor();
   await scan(builder,'builder');
   await builder.getByLabel('Activity name').fill('Browser pilot activity');

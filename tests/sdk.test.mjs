@@ -6,9 +6,15 @@ const user='U_'+'a'.repeat(27),course='C_'+'b'.repeat(27),section='S_'+'c'.repea
 const launch='9e8ee45a-3557-48ba-8dc3-27a45805f674';
 test('reads only validated pseudonymous parameters',()=>{
   const ctx=readBridgeContext('https://activity.example/?user='+user+'&course='+course+'&section='+section+'&launch='+launch+'&email=student@example.edu');
-  assert.deepEqual(ctx,{user,course,section,link:null,launch});
+  assert.deepEqual(ctx,{user,course,section,link:null,launch,generation:null,live_session:null,participation:null});
   assert.ok(!JSON.stringify(ctx).includes('example.edu'));
   assert.equal(Object.isFrozen(ctx),true);
+});
+test('reads the attempt, class session and participation codes a destination needs to resume work',()=>{
+  const generation='stable-'+launch,participation='P_'+'d'.repeat(27);
+  const ctx=readBridgeContext('https://activity.example/?generation='+generation+'&live_session='+launch+'&pid='+participation,{participation:'pid'});
+  assert.equal(ctx.generation,generation);assert.equal(ctx.live_session,launch);assert.equal(ctx.participation,participation);
+  assert.equal(readBridgeContext('https://activity.example/?generation=<script>&participation='+user).participation,null);
 });
 test('custom parameter names are supported by a destination',()=>{
   const ctx=readBridgeContext('https://activity.example/?student_code='+user+'&visit='+launch,{user:'student_code',launch:'visit'});

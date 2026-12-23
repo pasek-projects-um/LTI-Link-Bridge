@@ -24,3 +24,19 @@ export function validatedDeepLinkReturn(raw:string,reg:PlatformUrlRegistration,e
   if(!origins.includes(dest.origin))throw new Error('Deep Linking return origin not registered');
   return dest;
 }
+
+/**
+ * Safety switches are the text "0" or "1". A JSON number or true would compare
+ * unequal to "1" and quietly leave a protection off, so anything else is an error.
+ */
+export const SWITCHES = ['RESTRICTED_PILOT','REQUIRE_BROWSER_STATE','DEMO_ONLY','ENABLE_LOCAL_HTTP','RETENTION_ENABLED'] as const;
+export function assertSwitches(env:object):void {
+  for(const name of SWITCHES){
+    const value=(env as Record<string,unknown>)[name];
+    if(value!==undefined && value!=='' && value!=='0' && value!=='1')throw new Error('Configuration switch must be "0" or "1": '+name);
+  }
+}
+/** A launch must return to the browser that began it, except in the local simulator. */
+export function browserStateRequired(env:UrlRuntime&{RESTRICTED_PILOT?:string;REQUIRE_BROWSER_STATE?:string}):boolean {
+  return env.RESTRICTED_PILOT==='1' || env.REQUIRE_BROWSER_STATE==='1' || !isLocalDevelopment(env);
+}
