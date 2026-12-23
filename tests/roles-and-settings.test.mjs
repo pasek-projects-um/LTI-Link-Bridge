@@ -1,16 +1,18 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {hasInstructorAccess,launchRole} from '../src/roles.ts';
+import {staffAccess,launchRole} from '../src/roles.ts';
 import {normalizeBound} from '../src/time-range.ts';
 import {assertSwitches,browserStateRequired} from '../src/policy.ts';
 import {inspectDeployment} from '../scripts/preflight.mjs';
 const m='http://purl.imsglobal.org/vocab/lis/v2/membership',admin='http://purl.imsglobal.org/vocab/lis/v2/institution/person#Administrator';
 const teacher=[m+'#Instructor'],ta=[m+'/Instructor#TeachingAssistant',m+'#Instructor'],learner=[m+'#Learner'];
 test('Canvas teaching assistants are recognized although they also carry the Instructor role',()=>{
-  assert.equal(hasInstructorAccess(teacher,true),true);
-  for(const roles of [ta,[m+'/instructor#TeachingAssistant',m+'#Instructor'],[admin],learner,undefined,['https://example.invalid/vocab#Instructor']])
-    assert.equal(hasInstructorAccess(roles,true),false,JSON.stringify(roles));
-  for(const roles of [teacher,ta,[admin]])assert.equal(hasInstructorAccess(roles,false),true);
+  for(const pilot of [true,false]){
+    assert.equal(staffAccess(teacher,pilot),'instructor');
+    for(const roles of [ta,[m+'/instructor#TeachingAssistant',m+'#Instructor'],[...ta,admin]])assert.equal(staffAccess(roles,pilot),'teaching_assistant',JSON.stringify(roles));
+    for(const roles of [learner,undefined,['https://example.invalid/vocab#Instructor']])assert.equal(staffAccess(roles,pilot),null);
+  }
+  assert.equal(staffAccess([admin],true),null);assert.equal(staffAccess([admin],false),'instructor');
   assert.equal(launchRole(ta),'teaching_assistant');
   assert.equal(launchRole([...learner,'http://purl.imsglobal.org/vocab/lti/system/person#TestUser']),'test_student');
   assert.equal(launchRole([m+'#Mentor']),'other');

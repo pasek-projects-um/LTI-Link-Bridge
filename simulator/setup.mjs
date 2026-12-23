@@ -27,6 +27,7 @@ const vars = [
   'ENABLE_LOCAL_HTTP=1',
   'DESTINATION_ALLOWLIST=localhost,127.0.0.1',
   'CANVAS_API_TOKENS='+JSON.stringify({'sim-1':'simulator-canvas-api-token'}),
+  'REQUEST_CANVAS_USER_ID=1',
   'RETENTION_ENABLED=1',
   'RETENTION_LAUNCH_DAYS=90',
   'RETENTION_IDENTITY_DAYS=180',

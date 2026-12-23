@@ -143,8 +143,9 @@ async function openBuilder(query={}) {
   const save=fields=>fetch(bridge+'/instructor/create',{method:'POST',headers:{Origin:bridge},body:new URLSearchParams({deep_challenge:challenge,...fields})});
   return {html,challenge,save,response:initiated.post};
 }
-async function dashboardCookie(user='teacher-1',course='course-a') {
-  const teacher=await launch({role:'instructor',kind:'dashboard',user,course});
+const dashboardCookie=(user='teacher-1',course='course-a')=>dashboardCookieAs('instructor',user,course);
+async function dashboardCookieAs(role,user,course) {
+  const teacher=await launch({role,kind:'dashboard',user,course});
   assert.equal(teacher.post.status,200);
   return teacher.post.headers.get('set-cookie').split(';')[0];
 }
@@ -290,11 +291,9 @@ test('optional destination-side arrivals require per-link credentials and resist
 test('only exact recognized LTI instructor roles grant course dashboard access',async()=>{
   const spoof=await launch({role:'spoof',kind:'dashboard',user:'role-spoof'});
   assert.equal(spoof.post.status,403);
-  const assistant=await launch({role:'ta',kind:'dashboard',user:'ta-1'});
-  assert.equal(assistant.post.status,200);
-  const cookie=assistant.post.headers.get('set-cookie').split(';')[0];
-  const page=await fetch(bridge+'/instructor?course=course-a&deployment=sim-1',{headers:{Cookie:cookie}});
-  assert.equal(page.status,200);
+  const assistant=await launch({role:'ta',kind:'dashboard',user:'ta-1',bad:''});
+  assert.equal(assistant.post.status,403);
+  assert.match(await assistant.post.text(),/after the course instructor allows it/);
 });
 test('concurrent genuine student launches yield distinct durable events',async()=>{
   const launches=await Promise.all(Array.from({length:12},(_,i)=>launch({user:'concurrent-'+i,link:'sim-activity-a'})));
@@ -956,4 +955,47 @@ test('an unreadable request gets the normal error page with a reference',async()
     assert.ok(res.headers.get('x-bridge-reference'),path);
     assert.match(res.headers.get('content-security-policy')||'',/default-src 'none'/);
   }
+});
+
+/** Course settings as the instructor's own form sends them. */
+async function saveSettings(cookie,course,fields){
+  const at=bridge+'/instructor/settings?course='+course+'&deployment=sim-1';
+  const page=await (await fetch(at,{headers:{Cookie:cookie}})).text();
+  const saved=await fetch(bridge+'/instructor/settings',{method:'POST',headers:{Cookie:cookie,Origin:bridge},
+    body:new URLSearchParams({course,deployment:'sim-1',csrf:hidden(page,'csrf'),...fields})});
+  assert.equal(saved.status,200);
+  return {before:page,after:await saved.text()};
+}
+test('an instructor can let teaching assistants in, and turning it off ends their open sessions',async()=>{
+  const course='course-ta',teacher=await dashboardCookie('teacher-ta',course);
+  assert.equal((await launch({role:'ta',kind:'dashboard',user:'ta-2',course})).post.status,403);
+  const {before,after}=await saveSettings(teacher,course,{assistant_access:'on'});
+  assert.match(before,/name="assistant_access" >/,'Off until chosen');
+  assert.match(after,/name="assistant_access" checked>/);
+  const ta=await dashboardCookieAs('ta','ta-2',course);
+  const open=path=>fetch(bridge+path+'?course='+course+'&deployment=sim-1&type=identities',{headers:{Cookie:ta}});
+  const page=await open('/instructor');
+  assert.equal(page.status,200);
+  assert.doesNotMatch(await page.text(),/instructor\/settings/);
+  assert.equal((await open('/instructor/export')).status,200);
+  assert.equal((await open('/instructor/settings')).status,403,'An assistant cannot change the settings');
+  assert.equal((await launch({role:'ta',kind:'deep',user:'ta-2',course})).post.status,200);
+  assert.equal((await launch({role:'ta',kind:'dashboard',user:'ta-2',course:'course-b'})).post.status,403,'Other courses are unaffected');
+  await saveSettings(teacher,course,{});
+  for(const path of ['/instructor','/instructor/export'])assert.equal((await open(path)).status,403);
+});
+test('Canvas user IDs are kept only when the instructor chooses, and are deleted when that is turned off',async()=>{
+  const cookie=await dashboardCookie(),user='roster-student',visit={user,link:'sim-activity-a',canvasId:'555001'};
+  const row=async()=>(await (await fetch(bridge+'/instructor/export?course=course-a&deployment=sim-1&type=identities',{headers:{Cookie:cookie}})).text()).split('\r\n').find(line=>line.startsWith('"'+user+'"'));
+  assert.equal((await launch(visit)).post.status,303);
+  assert.doesNotMatch(await row(),/555001/);
+  await saveSettings(cookie,'course-a',{keep_canvas_user_id:'on'});
+  const sent=await launch(visit);
+  assert.match(await row(),/^"roster-student","555001"/);
+  assert.ok(!sent.post.headers.get('location').includes('555001'),'The ID must never reach the activity');
+  await launch({user:'roster-unresolved',link:'sim-activity-a',canvasId:'$Canvas.user.id'});
+  await saveSettings(cookie,'course-a',{});
+  assert.match(await row(),/^"roster-student","",/);
+  await launch(visit);
+  assert.doesNotMatch(await row(),/555001/);
 });

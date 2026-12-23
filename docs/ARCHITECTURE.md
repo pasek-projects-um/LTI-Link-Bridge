@@ -39,7 +39,9 @@ The signed LTI Deep Linking request specifies an approved return origin and expi
 | Browser/destination pseudonymous query values | Approved destination URL | Destination owns confidentiality/access and may log them |
 | Arrival assertions/live code cohorts (nonpilot) | Separate D1 tables and optional destination secrets | Not physical presence or independently attested completion |
 
-**Roles:** Canvas gives a teaching assistant the plain Instructor role together with the TeachingAssistant sub-role. `src/roles.ts` checks both, so the pilot's instructor-only rule excludes teaching assistants, including someone who is both in the same course.
+**Roles:** Canvas gives a teaching assistant the plain Instructor role together with the TeachingAssistant sub-role. `src/roles.ts` checks both, so a teaching assistant is never mistaken for the instructor, including someone who is both in the same course. Assistants get the instructor pages only in a course whose instructor allows it under **Course settings**. That is checked on every request, so turning it off ends open sessions at once, and only the instructor can change it.
+
+**Numeric Canvas user ID:** Two switches must both be on. `REQUEST_CANVAS_USER_ID=1` adds the signed custom field `$Canvas.user.id` to the developer-key JSON. The course instructor then chooses whether the course keeps it. The number is stored only in `identities`, appears only on the sections page and in the identity export, and is never part of a destination URL. Turning the course setting off deletes the numbers kept for that course.
 
 **Retention:** expired auth states/tickets are removed automatically; education-record deletion is opt-in only after policy approval. Backups, legal holds, residency, incident handling and breach reporting need account/institution decisions. **No real student records without approval.**
 

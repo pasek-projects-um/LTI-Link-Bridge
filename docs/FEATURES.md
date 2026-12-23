@@ -8,7 +8,7 @@
 | Canvas Deep Linking, instructor link builder | Implemented | Enabled |
 | Canvas developer key JSON and JWKS | Implemented | Enabled on approved HTTPS host |
 | Canvas Platform Storage for blocked third-party cookies | Implemented, Chromium/WebKit simulator-tested | Available where platform supplies storage target; real Safari/Canvas unverified |
-| Instructor dashboard, protected course-scoped mapping/launch CSV | Implemented | Instructor role only; teaching assistants and admin-only roles denied |
+| Instructor dashboard, protected course-scoped mapping/launch CSV | Implemented | Instructor role; teaching assistants only where the course instructor allows it; admin-only roles denied |
 | Stable pseudonymous student code | Deployment-, course-, or activity-scoped | **Course or activity only** |
 | Course and section pseudonyms | Implemented | Enabled; signed `$Canvas.course.sectionIds` and manual instructor mapping |
 | Optional Canvas REST enrollment API | Implemented, only synthetic-tested | **Disabled; no REST token requested** |
@@ -16,6 +16,8 @@
 | Once per student (one redirect) | Implemented | **Disabled** (destination failure would exhaust quota) |
 | Reopen same / create new generation on each visit | Implemented | Enabled |
 | Activity-attempt ID (`generation`) sent to the destination | Always sent; stable per student when the same generation is reopened | Always sent |
+| Course setting: teaching assistants may use the instructor pages, exports included | Off until the course instructor turns it on | Same |
+| Course setting: keep the numeric Canvas user ID in the identity mapping, for roster matching | Off until the course instructor turns it on, and available only where the installation sets `REQUEST_CANVAS_USER_ID=1` | Same; the pilot configuration leaves the installation switch at `0` |
 | Role label on each launch; staff and Student View not counted as students | Implemented | Enabled |
 | Re-pointing a Canvas assignment to another activity | Confirmed by an instructor's first visit | Enabled |
 | Reusing an activity after a Canvas course copy | **Not implemented**; copied items explain this | Not implemented |

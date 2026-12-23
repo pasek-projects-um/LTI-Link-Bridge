@@ -38,6 +38,13 @@ The bridge connects a Canvas activity link to an approved external website witho
 - **Students:** Distinct pseudonymous student codes within the selected reporting scope; these are not names or raw Canvas identifiers. Visits by instructors, teaching assistants and Canvas's Student View are recorded and labeled (`launch_role` in the CSV files), but are not counted as students. Launches recorded before migration `0016` have no label and count as students.
 - **Date filters:** `2026-01-31` covers that whole UTC day. Anything that is not a date is refused rather than ignored.
 
+### Course settings
+
+The course's instructor can turn on two options from the dashboard. Both are off at first, apply to that course only and are recorded in the audit log.
+
+- **Let teaching assistants use the instructor pages:** they can see the dashboard, create activities, manage sections and download every export, including the identity mapping. They can't change these settings. Turning it off ends their access at once.
+- **Keep each student's Canvas user ID:** the numeric ID is added to the identity mapping, so that results can be matched to a roster. It is never sent to an activity. Turning it off deletes the IDs kept for the course. It is available only where the installation sets `REQUEST_CANVAS_USER_ID=1` and the Canvas developer key was updated from `/lti/config.json`.
+
 ### When a Canvas item changes
 
 - **An assignment is pointed at another activity:** Canvas keeps the assignment's placement ID. Students are asked to wait until an instructor opens the item once, which confirms the change and is recorded in the audit log.
@@ -93,7 +100,7 @@ The instructor dashboard and launch CSV include the generation ID. Older links a
 
 - `src/index.ts`: signed Canvas launch validation, routing, instructor pages, launch persistence, and exports
 - `src/generation-policy.ts`: named policies, validation, and instructor-facing labels
-- `src/roles.ts`: who counts as an instructor, and the role label kept with each launch
+- `src/roles.ts`: who is an instructor or a teaching assistant, and the role label kept with each launch
 - `src/launch-recording.ts`: documented atomic database operations for generations, launch events, and protected identity mappings
 - `src/links.ts`: destination URL validation and pseudonymous query parameters
 - `migrations/0009_link_generations.sql`: persistent generation history and per-student reservation index

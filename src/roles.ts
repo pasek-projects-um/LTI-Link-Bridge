@@ -23,11 +23,16 @@ export function isTeachingAssistant(raw:unknown):boolean {
   // Canvas has used both capitalizations of the "Instructor" path segment.
   return roleList(raw).some(r=>TEACHING_ASSISTANT.has(r.toLowerCase()));
 }
-/** May this person use the course's instructor pages, exports included? */
-export function hasInstructorAccess(raw:unknown,restrictedPilot:boolean):boolean {
+export type StaffAccess = 'instructor'|'teaching_assistant';
+/**
+ * Which instructor-page access do these roles allow? A teaching assistant is
+ * reported as one, never as an instructor: the course's own setting then decides.
+ */
+export function staffAccess(raw:unknown,restrictedPilot:boolean):StaffAccess|null {
   const roles=roleList(raw);
-  if(restrictedPilot)return roles.includes(INSTRUCTOR) && !isTeachingAssistant(roles);
-  return roles.includes(INSTRUCTOR) || roles.includes(ADMIN) || isTeachingAssistant(roles);
+  if(isTeachingAssistant(roles))return 'teaching_assistant';
+  if(roles.includes(INSTRUCTOR) || (!restrictedPilot && roles.includes(ADMIN)))return 'instructor';
+  return null;
 }
 /** One label per launch, for reports. It never grants anything. */
 export function launchRole(raw:unknown):LaunchRole {

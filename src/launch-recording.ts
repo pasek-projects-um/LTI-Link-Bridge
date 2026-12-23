@@ -14,6 +14,8 @@ export interface VerifiedLaunchRecord {
   canvasUserId: string;
   fullName: string | null;
   email: string | null;
+  /** Kept only while the course's instructor has chosen to keep it. */
+  canvasNumericId: string | null;
   linkId: string;
   userScope: string;
   keyVersion: string;
@@ -59,7 +61,7 @@ export async function recordVerifiedLaunch(
   launch: VerifiedLaunchRecord
 ): Promise<LaunchRecordingResult> {
   const {
-    deploymentId, institution, courseId, canvasUserId, fullName, email,
+    deploymentId, institution, courseId, canvasUserId, fullName, email, canvasNumericId,
     linkId, userScope, keyVersion, courseCode, userCode, sectionCode,
     resourceLinkId, destinationOrigin, tokenFingerprint, launchId,
     generationId, generationMode, liveSessionId, launchRole,
@@ -74,6 +76,11 @@ export async function recordVerifiedLaunch(
   const generationBindings = usesFreshGeneration
     ? [generationId]
     : [deploymentId,courseId,linkId,resourceLinkId,canvasUserId];
+
+  // Checked inside the transaction, so a launch that is under way when the
+  // instructor turns this off cannot write the number back.
+  const keptId=`(SELECT ? FROM course_settings WHERE deployment_id=? AND course_id=? AND keep_canvas_user_id=1)`;
+  const keptBindings=[canvasNumericId,deploymentId,courseId];
 
   const statements = [
     db.prepare(`INSERT OR IGNORE INTO link_generations
@@ -102,16 +109,17 @@ export async function recordVerifiedLaunch(
 
     // Identity data are written only for successful launch records.
     db.prepare(`INSERT OR IGNORE INTO identities
-      (deployment_id,course_id,user_id,full_name,email,first_seen,last_seen)
-      SELECT ?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM launches WHERE id=?)`)
-      .bind(deploymentId,courseId,canvasUserId,fullName,email,occurredAt,occurredAt,launchId),
+      (deployment_id,course_id,user_id,full_name,email,first_seen,last_seen,canvas_user_id)
+      SELECT ?,?,?,?,?,?,?,${keptId} WHERE EXISTS (SELECT 1 FROM launches WHERE id=?)`)
+      .bind(deploymentId,courseId,canvasUserId,fullName,email,occurredAt,occurredAt,...keptBindings,launchId),
 
     // Canvas may start releasing a name later, or a name may change.
     db.prepare(`UPDATE identities SET last_seen=?,
-        full_name=COALESCE(?,full_name),email=COALESCE(?,email)
+        full_name=COALESCE(?,full_name),email=COALESCE(?,email),
+        canvas_user_id=COALESCE(${keptId},canvas_user_id)
       WHERE deployment_id=? AND course_id=? AND user_id=?
         AND EXISTS (SELECT 1 FROM launches WHERE id=?)`)
-      .bind(occurredAt,fullName,email,deploymentId,courseId,canvasUserId,launchId),
+      .bind(occurredAt,fullName,email,...keptBindings,deploymentId,courseId,canvasUserId,launchId),
 
     db.prepare(`INSERT OR IGNORE INTO identity_codes
       (deployment_id,course_id,user_id,user_code,scope,link_id,key_version)

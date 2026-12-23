@@ -11,7 +11,7 @@ function database(){
   return db;
 }
 let serial=0;
-const visit=(over={})=>({deploymentId:'d',institution:'u',courseId:'course',canvasUserId:'student',fullName:null,email:null,linkId:'link',userScope:'course',
+const visit=(over={})=>({deploymentId:'d',institution:'u',courseId:'course',canvasUserId:'student',fullName:null,email:null,canvasNumericId:null,linkId:'link',userScope:'course',
   keyVersion:'v1',courseCode:'C',userCode:'U_student',sectionCode:null,resourceLinkId:'placement',destinationOrigin:'https://x',tokenFingerprint:'t'+(++serial),
   launchId:'launch-'+serial,generationId:'stable-'+serial,generationMode:'once_per_student',liveSessionId:null,launchRole:'learner',participationCode:null,occurredAt:new Date().toISOString(),...over});
 const quiet=async run=>{const log=console.log;console.log=()=>{};try{return await run();}finally{console.log=log;}};
@@ -52,7 +52,7 @@ test('a live session with recent code attempts does not stop the rest of the cle
   const db=database();
   db.sqlite.exec(`INSERT INTO live_sessions(id,deployment_id,course_id,link_id,label,code_hash,code_salt,state,created_by,created_at) VALUES('s','d','course','link','L','h','s','closed','teacher','${ago(200)}');
     INSERT INTO live_code_attempts VALUES('a','s','U','${ago(5)}','incorrect');
-    INSERT INTO identities VALUES('d','course','left','Name','e','${ago(400)}','${ago(300)}');
+    INSERT INTO identities(deployment_id,course_id,user_id,full_name,email,first_seen,last_seen) VALUES('d','course','left','Name','e','${ago(400)}','${ago(300)}');
     INSERT INTO audit_events VALUES('e','${ago(400)}','d','course','teacher','x','{}')`);
   await quiet(()=>runRetention(policy(db),now));
   assert.equal(db.count('live_sessions'),1);
@@ -61,8 +61,8 @@ test('a live session with recent code attempts does not stop the rest of the cle
 });
 test('retention removes expired instructor access and Canvas IDs left by refused launches',async()=>{
   const db=database();
-  db.sqlite.exec(`INSERT INTO instructors VALUES('d','course','gone','${ago(300)}'),('d','course','current','${ago(1)}');
-    INSERT INTO identities VALUES('d','course','kept',NULL,NULL,'${ago(1)}','${ago(1)}');
+  db.sqlite.exec(`INSERT INTO instructors(deployment_id,course_id,user_id,last_verified_at) VALUES('d','course','gone','${ago(300)}'),('d','course','current','${ago(1)}');
+    INSERT INTO identities(deployment_id,course_id,user_id,full_name,email,first_seen,last_seen) VALUES('d','course','kept',NULL,NULL,'${ago(1)}','${ago(1)}');
     INSERT INTO section_memberships VALUES('d','course','refused','1','canvas'),('d','course','kept','1','canvas')`);
   await quiet(()=>runRetention({DB:db},now));
   assert.equal(db.count('instructors'),2,'Nothing educational is removed before a policy is configured');
@@ -75,4 +75,14 @@ test('one failing stage is reported and the others still run',async()=>{
   db.sqlite.exec(`INSERT INTO audit_events VALUES('e','${ago(400)}','d','course','teacher','x','{}');DROP TABLE link_generations`);
   await assert.rejects(()=>quiet(()=>runRetention(policy(db),now)),/generations/);
   assert.equal(db.count('audit_events'),0);
+});
+test('a numeric Canvas ID is written only while the course keeps it',async()=>{
+  const db=database(),mode={generationMode:'reuse_generation',canvasNumericId:'4242'};
+  const kept=()=>db.sqlite.prepare('SELECT canvas_user_id AS id FROM identities').get().id;
+  await recordVerifiedLaunch(db,visit(mode));assert.equal(kept(),null);
+  db.sqlite.exec(`INSERT INTO course_settings VALUES('d','course',0,1,'${ago(0)}')`);
+  await recordVerifiedLaunch(db,visit(mode));assert.equal(kept(),'4242');
+  await recordVerifiedLaunch(db,visit({...mode,canvasNumericId:null}));assert.equal(kept(),'4242');
+  await recordVerifiedLaunch(db,visit({...mode,courseId:'other',canvasUserId:'elsewhere'}));
+  assert.equal(db.count('identities',"course_id='other' AND canvas_user_id IS NOT NULL"),0,'One course cannot decide for another');
 });

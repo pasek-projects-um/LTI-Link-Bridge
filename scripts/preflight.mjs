@@ -23,7 +23,7 @@ export function inspectDeployment(config, registration) {
   const secretNames=['HMAC_KEY_V1','HMAC_KEY_V2','SESSION_SECRET','TOOL_PRIVATE_JWK','CANVAS_API_TOKENS'];
   for(const key of secretNames)if(Object.hasOwn(vars,key))issues.push(key+' must be a Worker secret, not a wrangler vars entry');
   // A JSON number or true is not equal to "1", so the Worker refuses to run on one.
-  for(const key of ['RESTRICTED_PILOT','REQUIRE_BROWSER_STATE','DEMO_ONLY','ENABLE_LOCAL_HTTP','RETENTION_ENABLED'])
+  for(const key of ['RESTRICTED_PILOT','REQUIRE_BROWSER_STATE','DEMO_ONLY','ENABLE_LOCAL_HTTP','RETENTION_ENABLED','REQUEST_CANVAS_USER_ID'])
     if(Object.hasOwn(vars,key)&&!['0','1',''].includes(vars[key]))issues.push(key+' must be the text "0" or "1"');
   if(vars.ENABLE_LOCAL_HTTP==='1')issues.push('ENABLE_LOCAL_HTTP cannot be enabled in a test/production deployment');
   // HTML pages need both Canvas iframe ancestry and the signed Deep Linking

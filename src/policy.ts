@@ -29,7 +29,7 @@ export function validatedDeepLinkReturn(raw:string,reg:PlatformUrlRegistration,e
  * Safety switches are the text "0" or "1". A JSON number or true would compare
  * unequal to "1" and quietly leave a protection off, so anything else is an error.
  */
-export const SWITCHES = ['RESTRICTED_PILOT','REQUIRE_BROWSER_STATE','DEMO_ONLY','ENABLE_LOCAL_HTTP','RETENTION_ENABLED'] as const;
+export const SWITCHES = ['RESTRICTED_PILOT','REQUIRE_BROWSER_STATE','DEMO_ONLY','ENABLE_LOCAL_HTTP','RETENTION_ENABLED','REQUEST_CANVAS_USER_ID'] as const;
 export function assertSwitches(env:object):void {
   for(const name of SWITCHES){
     const value=(env as Record<string,unknown>)[name];

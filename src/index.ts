@@ -1,12 +1,12 @@
 import { LTI, randomId, urlToken, pseudonym, fingerprint, verifyPlatformJwt, signDeepLink, publicJwk, hmac } from './crypto.ts';
 import { buildDestination, allowedDestination, escapeHtml, DEFAULT_PARAMS, validateForwardNames, validateFixedParams, parseFixedParameters, type OutboundName } from './links.ts';
 import { isLocalDevelopment, safeExternalUrl, validatedDeepLinkReturn, assertSwitches, browserStateRequired } from './policy.ts';
-import { hasInstructorAccess, isTeachingAssistant, launchRole, LEARNER } from './roles.ts';
+import { staffAccess, isTeachingAssistant, launchRole, LEARNER, type StaffAccess } from './roles.ts';
 import { normalizeBound } from './time-range.ts';
 import { runRetention } from './retention.ts';
 import { dashboardScript } from './dashboard-script.ts';
 import { lookupCanvasSections } from './canvas.ts';
-import { canvasDeveloperKey, signedSectionIds } from './canvas-config.ts';
+import { canvasDeveloperKey, signedSectionIds, signedUserId } from './canvas-config.ts';
 import { platformStorageScript, forwardScript } from './platform-storage.ts';
 import { GENERATION_MODES, isGenerationMode, generationModeLabel, type GenerationMode } from './generation-policy.ts';
 import { recordVerifiedLaunch, finalizeVerifiedLaunch } from './launch-recording.ts';
@@ -16,7 +16,7 @@ interface Env {
   DB: D1Database; HMAC_KEY_V1: string; HMAC_KEY_V2?: string; HMAC_ACTIVE_VERSION?: string; SESSION_SECRET: string;
   TOOL_PRIVATE_JWK?: string; PUBLIC_BASE_URL: string; SESSION_TTL_SECONDS?: string; CANVAS_ALLOWED_ORIGINS?: string;
   DESTINATION_ALLOWLIST?: string; ENABLE_LOCAL_HTTP?: string; CANVAS_API_TOKENS?: string;
-  RESTRICTED_PILOT?: string; REQUIRE_BROWSER_STATE?: string;
+  RESTRICTED_PILOT?: string; REQUIRE_BROWSER_STATE?: string; REQUEST_CANVAS_USER_ID?: string;
   DEMO_ONLY?: string; DEMO_PLATFORM_ORIGIN?: string;
   RETENTION_ENABLED?: string; RETENTION_LAUNCH_DAYS?: string; RETENTION_IDENTITY_DAYS?: string; RETENTION_AUDIT_DAYS?: string;
 }
@@ -86,7 +86,17 @@ async function registration(env:Env,issuer:string,clientId:string):Promise<Regis
     throw new Error('Conflicting platform registrations for shared issuer/client');
   return registrations[0];
 }
-function instructor(claims:Launch,env:Env):boolean {return hasInstructorAccess(claims[roleClaim],env.RESTRICTED_PILOT==='1');}
+/** The access this verified launch gives, with the course's own setting applied. */
+async function admittedAs(env:Env,claims:Launch,deploy:string,course:string):Promise<StaffAccess|null>{
+  const access=staffAccess(claims[roleClaim],env.RESTRICTED_PILOT==='1');
+  if(access!=='teaching_assistant')return access;
+  return (await courseSettings(env,deploy,course)).assistant_access?access:null;
+}
+type CourseSettings={assistant_access:number;keep_canvas_user_id:number};
+async function courseSettings(env:Env,deploy:string,course:string):Promise<CourseSettings>{
+  return await env.DB.prepare('SELECT assistant_access,keep_canvas_user_id FROM course_settings WHERE deployment_id=? AND course_id=?')
+    .bind(deploy,course).first<CourseSettings>() ?? {assistant_access:0,keep_canvas_user_id:0};
+}
 // Historical links pin their key version; a new active key only affects newly
 // created courses. Existing course links retain their original version.
 function activeKeyVersion(env:Env):string {
@@ -133,13 +143,18 @@ async function readSession(req:Request,env:Env,course:string,deploy:string):Prom
   }catch{return null;}
 }
 /** Has Canvas confirmed this person as an instructor here within the session time? */
-async function recentlyVerified(env:Env,course:string,deploy:string,user:string):Promise<boolean>{
-  const row=await env.DB.prepare('SELECT last_verified_at FROM instructors WHERE deployment_id=? AND course_id=? AND user_id=?').bind(deploy,course,user).first<{last_verified_at:string}>();
-  return !!row && Date.parse(row.last_verified_at)>=Date.now()-sessionTtl(env)*1000;
+async function recentlyVerified(env:Env,course:string,deploy:string,user:string):Promise<StaffAccess|null>{
+  const row=await env.DB.prepare('SELECT last_verified_at,access FROM instructors WHERE deployment_id=? AND course_id=? AND user_id=?').bind(deploy,course,user).first<{last_verified_at:string;access:StaffAccess}>();
+  if(!row || Date.parse(row.last_verified_at)<Date.now()-sessionTtl(env)*1000)return null;
+  // Asked on every request, so turning the setting off takes effect at once.
+  if(row.access==='teaching_assistant' && !(await courseSettings(env,deploy,course)).assistant_access)return null;
+  return row.access;
 }
-async function authorize(req:Request,env:Env,course:string,deploy:string) {
+async function authorize(req:Request,env:Env,course:string,deploy:string):Promise<{user:string;access:StaffAccess}|null> {
   const session=await readSession(req,env,course,deploy);
-  return session && await recentlyVerified(env,course,deploy,session.user) ? session : null;
+  if(!session)return null;
+  const access=await recentlyVerified(env,course,deploy,session.user);
+  return access?{user:session.user,access}:null;
 }
 function auditEvent(env:Env,deploy:string,course:string,actor:string,action:string,details:unknown):D1PreparedStatement {
   return env.DB.prepare('INSERT INTO audit_events(id,time,deployment_id,course_id,actor_id,action,details) VALUES(?,?,?,?,?,?,?)')
@@ -428,7 +443,7 @@ function openDestination(target:string,usedStorage:boolean):Response {
 }
 async function handleResource(env:Env,claims:Launch,reg:Registration,token:string,usedStorage:boolean):Promise<Response>{
   const course=contextId(claims),resource=resourceId(claims),user=String(claims.sub);
-  const staff=instructor(claims,env);
+  const staff=await admittedAs(env,claims,reg.id,course);
   if(env.RESTRICTED_PILOT==='1' && !staff && (!claims[roleClaim].includes(LEARNER) || isTeachingAssistant(claims[roleClaim])))
     return refuseLaunch(403,'pilot_role','This test is open to the course’s students and instructors only.');
   const configured=getLinkId(claims);
@@ -518,6 +533,7 @@ async function handleResource(env:Env,claims:Launch,reg:Registration,token:strin
     institution: reg.institution,
     courseId: course,
     canvasUserId: user,
+    canvasNumericId: env.REQUEST_CANVAS_USER_ID==='1'?signedUserId(claims[LTI+'custom']?.bridge_canvas_user_id):null,
     fullName: env.RESTRICTED_PILOT!=='1' && typeof claims.name==='string'?claims.name:null,
     email: env.RESTRICTED_PILOT!=='1' && typeof claims.email==='string'?claims.email:null,
     linkId: link.id,
@@ -576,19 +592,20 @@ async function handleResource(env:Env,claims:Launch,reg:Registration,token:strin
  * is a 256-bit secret issued only to this verified instructor.
  */
 async function handleDeepLink(env:Env,claims:Launch,reg:Registration):Promise<Response>{
-  if(!instructor(claims,env))return error(403,'Instructor role required');
   const course=contextId(claims),user=String(claims.sub),settings=claims[deepClaim];
+  const access=await admittedAs(env,claims,reg.id,course);
+  if(!access)return error(403,'Instructor role required');
   if(!settings || typeof settings.deep_link_return_url!=='string')return error(400,'Missing deep linking settings');
   try{validatedDeepLinkReturn(settings.deep_link_return_url,reg,env);}catch{return error(403,'Platform Deep Linking return URL is not registered');}
-  await confirmInstructor(env,reg.id,course,user);
+  await confirmInstructor(env,reg.id,course,user,access);
   const challenge=urlToken(32);
   await env.DB.prepare('INSERT INTO deep_link_contexts(challenge,deployment_id,course_id,user_id,return_url,return_data,expires_at) VALUES(?,?,?,?,?,?,?)')
     .bind(challenge,reg.id,course,user,settings.deep_link_return_url,typeof settings.data==='string'?settings.data:'',Math.floor(Date.now()/1000)+Math.min(3600,sessionTtl(env))).run();
   return builderPage(env,{course,deployment:reg.id,deep_challenge:challenge},'');
 }
-async function confirmInstructor(env:Env,deploy:string,course:string,user:string):Promise<void>{
-  await env.DB.prepare('INSERT INTO instructors(deployment_id,course_id,user_id,last_verified_at) VALUES(?,?,?,?) ON CONFLICT(deployment_id,course_id,user_id) DO UPDATE SET last_verified_at=excluded.last_verified_at')
-    .bind(deploy,course,user,new Date().toISOString()).run();
+async function confirmInstructor(env:Env,deploy:string,course:string,user:string,access:StaffAccess):Promise<void>{
+  await env.DB.prepare('INSERT INTO instructors(deployment_id,course_id,user_id,last_verified_at,access) VALUES(?,?,?,?,?) ON CONFLICT(deployment_id,course_id,user_id) DO UPDATE SET last_verified_at=excluded.last_verified_at,access=excluded.access')
+    .bind(deploy,course,user,new Date().toISOString(),access).run();
 }
 function launchFailure(stage:string,err:unknown,status:number):Response {
   const reference=randomId();
@@ -624,7 +641,8 @@ async function launch(req:Request,env:Env):Promise<Response>{
   try {
     if(claims[messageClaim]==='LtiDeepLinkingRequest')return await handleDeepLink(env,claims,reg);
     const courseId=contextId(claims),person=String(claims.sub);
-    if(instructor(claims,env))await confirmInstructor(env,reg.id,courseId,person);
+    const access=await admittedAs(env,claims,reg.id,courseId);
+    if(access)await confirmInstructor(env,reg.id,courseId,person,access);
     // Canvas no longer gives this person a teaching role here, so any session
     // still open in their browser ends now instead of running out its time.
     else await env.DB.prepare('DELETE FROM instructors WHERE deployment_id=? AND course_id=? AND user_id=?').bind(reg.id,courseId,person).run();
@@ -634,7 +652,8 @@ async function launch(req:Request,env:Env):Promise<Response>{
         .bind(reg.id,course,resource).first();
       if(getLinkId(claims)||binding)return await handleResource(env,claims,reg,token,usedStorage);
     }
-    if(!instructor(claims,env))return error(403,'No configured student resource link');
+    if(!access)return error(403,isTeachingAssistant(claims[roleClaim])
+      ?'Teaching assistants can open this page only after the course instructor allows it under Course settings.':'No configured student resource link');
     const course=contextId(claims);const cookie=await sessionCookie(env,String(claims.sub),course,reg.id);
     const nextPath=`/instructor?course=${encodeURIComponent(course)}&deployment=${encodeURIComponent(reg.id)}`;
     const resume=await makeInstructorTicket(env,String(claims.sub),course,reg.id,nextPath)+(usedStorage?'&interactive=1':'');
@@ -698,7 +717,7 @@ async function dashboard(req:Request,env:Env):Promise<Response>{
   const exports=`<p><a href="/instructor/export?${base}&type=attempts${exportFilter}">Export Canvas click attempts (CSV)</a> · <a href="/instructor/export?${base}&type=launches${exportFilter}">Export successful redirects (CSV)</a> · <a href="/instructor/export?${base}&type=identities">Export student identity mapping (CSV — sensitive records)</a></p>`;
   const next=new URL(url);next.searchParams.set('page',String(page+1));
   const pilot=env.RESTRICTED_PILOT==='1';
-  return response(html('LTI Link Bridge · Course dashboard',`<p>This dashboard reports launches of external activities that students accessed through verified Canvas links. Visits by instructors and by Canvas’s Student View are listed, but are not counted as students.</p><nav><a href="/instructor/create?${base}">Create activity link</a> ${pilot?'':`<a href="/instructor/live?${base}">Live class sessions</a> `}<a href="/instructor/sections?${base}">Manage student sections</a>${pilot?'':` <a href="/instructor/arrival?${base}">Destination arrival reporting</a>`}</nav><section><b>${attemptCounts?.total||0}</b> verified click attempts · <b>${attemptCounts?.blocked||0}</b> blocked repeat attempts · <b>${counts?.total||0}</b> launches · <b>${counts?.confirmed_arrivals||0}</b> reported arrivals · <b>${counts?.students||0}</b> students · <b>${counts?.links||0}</b> activities · <b>${counts?.generations||0}</b> generations<br>First ${timeCell(counts?.first_launch)} · Last ${timeCell(counts?.last_launch)}</section>${filter}${exports}${tables}<h2>Canvas click attempts received by this bridge</h2><p>Includes authenticated Canvas clicks that reached this bridge, even repeat clicks blocked by the one-visit rule. Canvas may prevent a click from reaching this tool, and visits directly to an external website are not counted.</p><table><tr><th>Timestamp (UTC)</th><th>Activity</th><th>User code</th><th>Opened by</th><th>Outcome</th><th>Generation</th><th>Live session</th></tr>${attemptHistory}</table><h2>Successful bridge redirects to activities</h2><p data-local-timezone>Times are converted to your browser’s local time zone when available; otherwise UTC is displayed. CSV exports always use UTC. A successful launch means the bridge issued a redirect, not necessarily that the destination opened.</p><table><tr><th>Timestamp (UTC)</th><th>Activity</th><th>User code</th><th>Opened by</th><th>Generation</th><th>Live session</th><th>Section</th><th>Redirect</th><th>Destination opened (UTC)</th></tr>${tbody}</table><p>Page ${page} · <a href="${escapeHtml(next.pathname+next.search)}">Next page</a></p><script defer src="/static/dashboard.js"></script>`));
+  return response(html('LTI Link Bridge · Course dashboard',`<p>This dashboard reports launches of external activities that students accessed through verified Canvas links. Visits by instructors and by Canvas’s Student View are listed, but are not counted as students.</p><nav><a href="/instructor/create?${base}">Create activity link</a> ${pilot?'':`<a href="/instructor/live?${base}">Live class sessions</a> `}<a href="/instructor/sections?${base}">Manage student sections</a>${session.access==='instructor'?` <a href="/instructor/settings?${base}">Course settings</a>`:''}${pilot?'':` <a href="/instructor/arrival?${base}">Destination arrival reporting</a>`}</nav><section><b>${attemptCounts?.total||0}</b> verified click attempts · <b>${attemptCounts?.blocked||0}</b> blocked repeat attempts · <b>${counts?.total||0}</b> launches · <b>${counts?.confirmed_arrivals||0}</b> reported arrivals · <b>${counts?.students||0}</b> students · <b>${counts?.links||0}</b> activities · <b>${counts?.generations||0}</b> generations<br>First ${timeCell(counts?.first_launch)} · Last ${timeCell(counts?.last_launch)}</section>${filter}${exports}${tables}<h2>Canvas click attempts received by this bridge</h2><p>Includes authenticated Canvas clicks that reached this bridge, even repeat clicks blocked by the one-visit rule. Canvas may prevent a click from reaching this tool, and visits directly to an external website are not counted.</p><table><tr><th>Timestamp (UTC)</th><th>Activity</th><th>User code</th><th>Opened by</th><th>Outcome</th><th>Generation</th><th>Live session</th></tr>${attemptHistory}</table><h2>Successful bridge redirects to activities</h2><p data-local-timezone>Times are converted to your browser’s local time zone when available; otherwise UTC is displayed. CSV exports always use UTC. A successful launch means the bridge issued a redirect, not necessarily that the destination opened.</p><table><tr><th>Timestamp (UTC)</th><th>Activity</th><th>User code</th><th>Opened by</th><th>Generation</th><th>Live session</th><th>Section</th><th>Redirect</th><th>Destination opened (UTC)</th></tr>${tbody}</table><p>Page ${page} · <a href="${escapeHtml(next.pathname+next.search)}">Next page</a></p><script defer src="/static/dashboard.js"></script>`));
 }
 // Export every row using stable keyset pagination, rather than silently
 // truncating education records at an arbitrary LIMIT.
@@ -716,7 +735,7 @@ async function exportCsv(req:Request,env:Env):Promise<Response>{
   const columns=attempts
     ? ['attempt_id','attempted_at','deployment_id','course_id','link_id','resource_link_id','user_code','launch_role','outcome','launch_id','generation_id','live_session_id']
     : identities
-    ? ['user_id','full_name','email','user_code','scope','link_id','key_version','section_ids','first_seen','last_seen']
+    ? ['user_id','canvas_user_id','full_name','email','user_code','scope','link_id','key_version','section_ids','first_seen','last_seen']
     : ['id','event_time','institution','deployment_id','course_id','course_code','user_code','section_code','link_id','destination_origin','resource_link_id','status','redirect_status','error_code','key_version','generation_id','live_session_id','outbound_query_json','launch_role','destination_opened_at'];
   // Every export holds student records, so every export leaves a trace.
   await auditEvent(env,deploy,course,session.user,identities?'identity_export':exportType+'_export',
@@ -743,7 +762,7 @@ async function exportCsv(req:Request,env:Env):Promise<Response>{
           if(user){where.push('c.user_code=?');values.push(user);}
           if(link){where.push('c.link_id=?');values.push(link);}
           if(lastUser){where.push('(i.user_id,c.user_code,c.scope,c.link_id,c.key_version)>(?,?,?,?,?)');values.push(lastUser,lastCode,lastScope,lastLink,lastVersion);}
-          query='SELECT i.user_id,i.full_name,i.email,c.user_code,c.scope,c.link_id,c.key_version,'+
+          query='SELECT i.user_id,i.canvas_user_id,i.full_name,i.email,c.user_code,c.scope,c.link_id,c.key_version,'+
             '(SELECT group_concat(m.section_id, \';\') FROM section_memberships m WHERE m.deployment_id=i.deployment_id AND m.course_id=i.course_id AND m.user_id=i.user_id) AS section_ids,'+
             'i.first_seen,i.last_seen FROM identities i JOIN identity_codes c ON c.deployment_id=i.deployment_id AND c.course_id=i.course_id AND c.user_id=i.user_id '+
             'WHERE '+where.join(' AND ')+' ORDER BY i.user_id,c.user_code,c.scope,c.link_id,c.key_version LIMIT 400';
@@ -776,6 +795,48 @@ function csvCell(value:unknown):string{
   const neutral=/^\s*[=+\-@]/.test(raw)?"'"+raw:raw;
   return '"'+neutral.replace(/"/g,'""')+'"';
 }
+/**
+ * Two choices for the course's own instructor. Both widen what people can see,
+ * so both start off, and a teaching assistant can never open this page.
+ */
+async function manageSettings(req:Request,env:Env):Promise<Response>{
+  const url=new URL(req.url);
+  const form=req.method==='POST'?await parseForm(req):Object.fromEntries(url.searchParams);
+  const course=form.course||'',deploy=form.deployment||'';
+  const session=await authorize(req,env,course,deploy);
+  if(!session)return error(403,'Verified instructor access required');
+  if(session.access!=='instructor')return error(403,'Only the course instructor can change these settings.');
+  const csrf=await hmac(env.SESSION_SECRET,'settings',deploy,course,session.user);
+  const available=env.REQUEST_CANVAS_USER_ID==='1';
+  let current=await courseSettings(env,deploy,course);
+  if(req.method==='POST'){
+    const origin=req.headers.get('origin');
+    if(origin&&origin!==url.origin)return error(403,'Cross-origin settings change refused');
+    if(form.csrf!==csrf)return error(403,'Invalid settings form token');
+    const next={assistant_access:form.assistant_access==='on'?1:0,keep_canvas_user_id:available&&form.keep_canvas_user_id==='on'?1:0};
+    await env.DB.batch([
+      env.DB.prepare(`INSERT INTO course_settings(deployment_id,course_id,assistant_access,keep_canvas_user_id,updated_at) VALUES(?,?,?,?,?)
+        ON CONFLICT(deployment_id,course_id) DO UPDATE SET assistant_access=excluded.assistant_access,keep_canvas_user_id=excluded.keep_canvas_user_id,updated_at=excluded.updated_at`)
+        .bind(deploy,course,next.assistant_access,next.keep_canvas_user_id,new Date().toISOString()),
+      env.DB.prepare('UPDATE identities SET canvas_user_id=NULL WHERE deployment_id=? AND course_id=? AND ?=0').bind(deploy,course,next.keep_canvas_user_id),
+      auditEvent(env,deploy,course,session.user,'course_settings_changed',{from:current,to:next})
+    ]);
+    current=next;
+  }
+  const tick=(on:number)=>on?'checked':'';
+  return response(html('Course settings',
+    (req.method==='POST'?'<p role="status"><strong>Settings saved.</strong></p>':'')+
+    '<p><a href="/instructor?course='+encodeURIComponent(course)+'&deployment='+encodeURIComponent(deploy)+'">Back to dashboard</a></p>'+
+    '<p>These apply to this course only. Each change is recorded in the audit log.</p>'+
+    '<form method="post" action="/instructor/settings"><input type="hidden" name="course" value="'+escapeHtml(course)+'"><input type="hidden" name="deployment" value="'+escapeHtml(deploy)+'"><input type="hidden" name="csrf" value="'+csrf+'">'+
+    '<div class="field-row"><label><input type="checkbox" name="assistant_access" '+tick(current.assistant_access)+'> Let teaching assistants use the instructor pages</label>'+
+    '<p class="field-help">They can then see the dashboard, create activities, manage sections and download every export, including the one that connects student codes to Canvas identities. They can’t change these settings. Turning this off ends their access at once.</p></div>'+
+    '<div class="field-row"><label><input type="checkbox" name="keep_canvas_user_id" '+tick(current.keep_canvas_user_id)+(available?'':' disabled')+'> Keep each student’s Canvas user ID, for matching results to your roster</label>'+
+    '<p class="field-help">'+(available
+      ?'The numeric ID is added to the identity export when a student next opens an activity. It is never sent to an activity website. Turning this off deletes the IDs already kept for this course.'
+      :'Not available here: this installation does not ask Canvas for the ID. The tool maintainer can turn that on.')+'</p></div>'+
+    '<button>Save settings</button></form>'));
+}
 // Instructor-managed section membership fallback. A user must first have a
 // cryptographically verified LTI launch before the instructor can map them.
 async function manageSections(req:Request,env:Env):Promise<Response>{
@@ -807,12 +868,12 @@ async function manageSections(req:Request,env:Env):Promise<Response>{
     return response('',303,'text/plain',{'Location':'/instructor/sections?course='+encodeURIComponent(course)+'&deployment='+encodeURIComponent(deploy)});
   }
   const all=await env.DB.prepare(
-    "SELECT i.user_id,i.full_name,i.email, "+
+    "SELECT i.user_id,i.canvas_user_id,i.full_name,i.email, "+
     "(SELECT group_concat(m.section_id || ' [' || m.source || ']', '; ') FROM section_memberships m "+
     "WHERE m.deployment_id=i.deployment_id AND m.course_id=i.course_id AND m.user_id=i.user_id) AS section_ids "+
     "FROM identities i WHERE i.deployment_id=? AND i.course_id=? ORDER BY i.user_id LIMIT 500"
   ).bind(deploy,course).all<Record<string,unknown>>();
-  const rows=all.results.map(row=>'<tr><td>'+escapeHtml(row.user_id)+'</td><td>'+escapeHtml(row.full_name||'not released')+'</td><td>'+escapeHtml(row.section_ids||'unresolved')+'</td></tr>').join('');
+  const rows=all.results.map(row=>'<tr><td>'+escapeHtml(row.user_id)+'</td><td>'+escapeHtml(row.canvas_user_id||'not kept')+'</td><td>'+escapeHtml(row.full_name||'not released')+'</td><td>'+escapeHtml(row.section_ids||'unresolved')+'</td></tr>').join('');
   const configured=await env.DB.prepare('SELECT canvas_api_origin FROM deployments WHERE id=?').bind(deploy).first<{canvas_api_origin:string|null}>();
   const status=configured?.canvas_api_origin?'Canvas API origin configured (token status not displayed)':'Canvas API not configured; instructor mappings only';
   const base='<input type="hidden" name="course" value="'+escapeHtml(course)+'"><input type="hidden" name="deployment" value="'+escapeHtml(deploy)+'"><input type="hidden" name="csrf" value="'+csrf+'">';
@@ -823,7 +884,7 @@ async function manageSections(req:Request,env:Env):Promise<Response>{
   return response(html('Instructor section mappings',
     '<p><a href="/instructor?course='+encodeURIComponent(course)+'&deployment='+encodeURIComponent(deploy)+'">Back to dashboard</a></p>'+
     '<p>'+escapeHtml(status)+'</p><p>A student must first open an activity through Canvas so this bridge can verify their identity. You can then add or remove an instructor-managed section mapping. Multiple section memberships are supported; manual mappings have not been verified against the Canvas API. An instructor-entered section takes precedence; otherwise the first lexicographically sorted Canvas section is used. Canvas API memberships are refreshed during section-enabled launches when the institution has configured an API token; on API failure, existing mappings remain available.</p>'+
-    form+'<h2>Observed students and sections</h2><table><tr><th>Canvas LTI user ID</th><th>Name</th><th>Section IDs</th></tr>'+rows+'</table>'+
+    form+'<h2>Observed students and sections</h2><table><tr><th>Canvas LTI user ID</th><th>Canvas user ID</th><th>Name</th><th>Section IDs</th></tr>'+rows+'</table>'+
     '<p>Showing up to 500 observed students. This interface never exposes mappings to students or destination websites.</p>'));
 }
 // Optional server-to-server destination arrival reporting. The random 256-bit
@@ -1047,7 +1108,7 @@ export default {
       assertSwitches(env);
       const path=new URL(req.url).pathname;
       if(path==='/health')return response(JSON.stringify({status:'ok'}),200,'application/json');
-      if(path==='/lti/config.json'&&req.method==='GET')return env.DEMO_ONLY==='1'?error(403,'Synthetic demo cannot be registered in Canvas'):response(JSON.stringify(canvasDeveloperKey(env.PUBLIC_BASE_URL)),200,'application/json');
+      if(path==='/lti/config.json'&&req.method==='GET')return env.DEMO_ONLY==='1'?error(403,'Synthetic demo cannot be registered in Canvas'):response(JSON.stringify(canvasDeveloperKey(env.PUBLIC_BASE_URL,env.REQUEST_CANVAS_USER_ID==='1')),200,'application/json');
       if(env.RESTRICTED_PILOT==='1' && ['/instructor/arrival','/api/arrival','/instructor/live','/lti/live-code'].includes(path))return error(403,'Feature disabled in restricted pilot');
       if(path==='/static/platform-storage.js'&&req.method==='GET')return response(platformStorageScript,200,'text/javascript; charset=utf-8');
       if(path==='/static/forward.js'&&req.method==='GET')return response(forwardScript,200,'text/javascript; charset=utf-8');
@@ -1059,6 +1120,7 @@ export default {
       if(path==='/instructor/continue'&&['GET','POST'].includes(req.method))return await continueInstructor(req,env);
       if(path==='/instructor'&&req.method==='GET')return await dashboard(req,env);
       if(path==='/instructor/sections'&&['GET','POST'].includes(req.method))return await manageSections(req,env);
+      if(path==='/instructor/settings'&&['GET','POST'].includes(req.method))return await manageSettings(req,env);
       if(path==='/instructor/create'&&['GET','POST'].includes(req.method))return await createLink(req,env);
       if(path==='/instructor/live'&&['GET','POST'].includes(req.method))return await manageLiveSessions(req,env);
       if(path==='/lti/live-code'&&req.method==='POST')return await submitLiveCode(req,env);

@@ -49,6 +49,7 @@ function hintFrom(url) {
     bad: url.searchParams.get('bad') || '',
     customLink: url.searchParams.get('customLink') || '',
     sectionIds: url.searchParams.get('sectionIds'),
+    canvasId: url.searchParams.get('canvasId'),
     storage: url.searchParams.get('storage')||'',
     missing: url.searchParams.get('missing') || '',
     deployment: url.searchParams.get('deployment') || 'sim-deployment'
@@ -59,7 +60,7 @@ async function makeToken(query) {
   const bad = hint.bad;
   const deep = hint.kind === 'deep';
   const now = Math.floor(Date.now() / 1000);
-  const custom = deep || hint.kind === 'dashboard' || hint.missing === 'custom' ? undefined : { bridge_link_id: hint.customLink || hint.link, ...(hint.sectionIds!==null?{bridge_section_ids:hint.sectionIds}:{}) };
+  const custom = deep || hint.kind === 'dashboard' || hint.missing === 'custom' ? undefined : { bridge_link_id: hint.customLink || hint.link, ...(hint.sectionIds!==null?{bridge_section_ids:hint.sectionIds}:{}),...(hint.canvasId!==null?{bridge_canvas_user_id:hint.canvasId}:{}) };
   const claims = {
     nonce: query.get('nonce'),
     [claim + 'target_link_uri']: bad==='target'?'https://wrong.example/launch':bridge+'/lti/launch',

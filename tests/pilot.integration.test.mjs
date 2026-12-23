@@ -45,12 +45,19 @@ test('restricted Deep Linking can open with verified instructor',async()=>{
  assert.equal(teacher.status,200);const html=await teacher.text();
  assert.match(html,/Save and return to Canvas/);assert.doesNotMatch(html,/value="global"|value="once_per_student"/);
 });
-test('teaching assistants, who also carry the Instructor role in Canvas, get no instructor access in the pilot',async()=>{
+test('teaching assistants, who also carry the Instructor role in Canvas, get no instructor access in the pilot unless the instructor allows it',async()=>{
  for(const kind of ['dashboard','deep'])assert.equal((await (await start({role:'ta',kind,user:'pilot-ta'})).post()).status,403,kind);
  const activity=await (await start({role:'ta',user:'pilot-ta'})).post();
  assert.equal(activity.status,403);assert.match(await activity.text(),/students and instructors only/);
  const studentView=await (await start({role:'testuser',user:'pilot-student-view'})).post();
  assert.equal(studentView.status,303);
+ const teacher=await (await start({role:'instructor',kind:'dashboard',user:'pilot-teacher',course:'pilot-ta-course'})).post();
+ const Cookie=teacher.headers.get('set-cookie').split(';')[0],at=bridge+'/instructor/settings',where={course:'pilot-ta-course',deployment:'sim-1'};
+ const page=await (await fetch(at+'?'+new URLSearchParams(where),{headers:{Cookie}})).text();
+ const saved=await fetch(at,{method:'POST',headers:{Cookie,Origin:bridge},body:new URLSearchParams({...where,csrf:hidden(page,'csrf'),assistant_access:'on'})});
+ assert.equal(saved.status,200);
+ assert.equal((await (await start({role:'ta',kind:'dashboard',user:'pilot-ta',course:'pilot-ta-course'})).post()).status,200);
+ assert.equal((await (await start({role:'ta',kind:'dashboard',user:'pilot-ta'})).post()).status,403);
 });
 test('pilot dashboard offers only the tools the pilot allows',async()=>{
  const teacher=await (await start({role:'instructor',kind:'dashboard'})).post();
