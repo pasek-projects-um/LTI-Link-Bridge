@@ -21,6 +21,7 @@
 | Privacy, FERPA-relevant data, security | [ITS-SECURITY-DATA-FLOW.md](../ITS-SECURITY-DATA-FLOW.md) and [ITS-OPERATIONS-AND-REVIEW.md](../ITS-OPERATIONS-AND-REVIEW.md) |
 | Operational gate owners and stop conditions | [RELEASE-CHECKLIST.md](RELEASE-CHECKLIST.md) and [issue #11](https://github.com/pasek-projects-um/LTI-Link-Bridge/issues/11) |
 | Full implementation / optional nonpilot options | [ITS-INTEGRATION.md](../ITS-INTEGRATION.md) |
+| Code audit, December 23 | [CODE-AUDIT-2026-12-23.md](CODE-AUDIT-2026-12-23.md) — findings, what was fixed, and what is still open |
 | Historical December 3 risk register | [ITS-PRE-REVIEW-AUDIT.md](../ITS-PRE-REVIEW-AUDIT.md) — **historical SHA only**, not current-state assertions |
 
 ## Three environments
