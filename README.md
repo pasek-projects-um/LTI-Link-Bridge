@@ -35,7 +35,20 @@ The bridge connects a Canvas activity link to an approved external website witho
 - **Successful launches / redirects:** Bridge requests that issued a redirect to the external activity. This does **not** prove the browser loaded the external website.
 - **Reported destination arrivals:** Optional events sent by a cooperating destination **server**; these are destination reports, not independent proof of attendance.
 - **Generations:** Activity attempts or instances. Several launches may belong to one generation.
-- **Students:** Distinct pseudonymous student codes within the selected reporting scope; these are not names or raw Canvas identifiers.
+- **Students:** Distinct pseudonymous student codes within the selected reporting scope; these are not names or raw Canvas identifiers. Visits by instructors, teaching assistants and Canvas's Student View are recorded and labeled (`launch_role` in the CSV files), but are not counted as students. Launches recorded before migration `0016` have no label and count as students.
+- **Date filters:** `2026-01-31` covers that whole UTC day. Anything that is not a date is refused rather than ignored.
+
+### Course settings
+
+The course's instructor can turn on two options from the dashboard. Both are off at first, apply to that course only and are recorded in the audit log.
+
+- **Let teaching assistants use the instructor pages:** they can see the dashboard, create activities, manage sections and download every export, including the identity mapping. They can't change these settings. Turning it off ends their access at once.
+- **Keep each student's Canvas user ID:** the numeric ID is added to the identity mapping, so that results can be matched to a roster. It is never sent to an activity. Turning it off deletes the IDs kept for the course. It is available only where the installation sets `REQUEST_CANVAS_USER_ID=1` and the Canvas developer key was updated from `/lti/config.json`.
+
+### When a Canvas item changes
+
+- **An assignment is pointed at another activity:** Canvas keeps the assignment's placement ID. Students are asked to wait until an instructor opens the item once, which confirms the change and is recorded in the audit log.
+- **A course is copied:** activities belong to the course they were created in, so copied items explain that they must be set up again. Reusing activities across courses is not implemented.
 
 The **identity mapping CSV contains sensitive student records** and requires institutional controls. CSV timestamps use UTC. The dashboard can display local browser times, but UTC-based daily groupings remain UTC.
 
@@ -63,7 +76,7 @@ When creating an activity, instructors can change the **outgoing URL parameter n
 
 The **Additional fixed URL parameters** field accepts up to twelve lines of `name=value`, such as `study=pilot` or `wave=2`. Fixed fields cannot override any bridge-managed identifier. Existing unrelated destination query parameters and fragments are retained. **Do not put secrets, personal data, passwords or bearer credentials into URL parameters**: they may appear in browser history and destination access logs.
 
-The optional **Stable participation code** is a keyed pseudonym unique to the Canvas student and activity link. The same student receives the same code on later visits to that activity, even though each successful visit gets a new launch ID; a different activity link receives a different participation code. An external survey can record this code in its response dataset to support a separate offline join. It is **not** a sign-in credential or proof of completion.
+The optional **Stable participation code** is a keyed pseudonym unique to the Canvas student and activity link. It is included in the identity mapping CSV with the scope `participation`. The same student receives the same code on later visits to that activity, even though each successful visit gets a new launch ID; a different activity link receives a different participation code. An external survey can record this code in its response dataset to support a separate offline join. It is **not** a sign-in credential or proof of completion.
 
 These options require D1 migration `0013_forwarding_configuration.sql`. Persistent randomized study-group assignment remains unimplemented. After migration `0014_outbound_evidence.sql`, successful new launches store an ordered JSON snapshot of the exact outgoing query-name/value pairs in the launch CSV as `outbound_query_json`. Historical rows retain a null snapshot; the bridge never reconstructs past evidence from modified configuration. A redirect is recorded as issued only after this evidence is committed, but this does not prove the destination loaded.
 
@@ -87,12 +100,13 @@ The instructor dashboard and launch CSV include the generation ID. Older links a
 
 - `src/index.ts`: signed Canvas launch validation, routing, instructor pages, launch persistence, and exports
 - `src/generation-policy.ts`: named policies, validation, and instructor-facing labels
+- `src/roles.ts`: who is an instructor or a teaching assistant, and the role label kept with each launch
 - `src/launch-recording.ts`: documented atomic database operations for generations, launch events, and protected identity mappings
 - `src/links.ts`: destination URL validation and pseudonymous query parameters
 - `migrations/0009_link_generations.sql`: persistent generation history and per-student reservation index
 - `tests/integration.test.mjs`: signed simulator scenarios for all three policies
 
-**Concurrency rule:** the database transaction, rather than an earlier in-memory check, decides whether a student has consumed a once-per-student link. Every successful visit has its own launch record; refused repeat visits do not open the destination.
+**Concurrency rule:** the database transaction, rather than an earlier in-memory check, decides whether a student has consumed a once-per-student link. Every successful visit has its own launch record; refused repeat visits do not open the destination. If the bridge fails before it can send the student on, the launch stays `pending` and stops counting against the one-visit limit after a minute.
 
 ## Current implementation (development candidate)
 
@@ -124,7 +138,7 @@ To use Canvas, request an LTI 1.3 developer-key registration with login initiati
 
 ## Data and trust
 
-Signed LTI claims are verified before processing. The service never forwards raw Canvas IDs or name/email to activities; it forwards only selected pseudonyms. Do not treat a pseudonym as a login credential or proof of identity. Instructors can access their course's identity exports, which are sensitive education records subject to institutional controls and FERPA. Scheduled deletion of educational records is disabled until an institution explicitly approves and configures its policy; ephemeral auth tokens can be cleaned automatically. Data remains in the configured Cloudflare D1 jurisdiction; institution must evaluate vendor/data-residency obligations.
+Signed LTI claims are verified before processing. The service never forwards raw Canvas IDs or name/email to activities. It forwards the selected pseudonyms, and always the activity-attempt ID (`generation`), plus `live_session` when a class code is required. With the "reopen the same generation" rule, that attempt ID is itself a stable code for one student in one placement. Do not treat a pseudonym as a login credential or proof of identity. Instructors can access their course's identity exports, which are sensitive education records subject to institutional controls and FERPA. Scheduled deletion of educational records is disabled until an institution explicitly approves and configures its policy; ephemeral auth tokens can be cleaned automatically. Data remains in the configured Cloudflare D1 jurisdiction; institution must evaluate vendor/data-residency obligations.
 
 Each accepted, authorized resource launch has its own UUID. Identical token retries are rejected, not logged a second time. A redirect means the Worker issued a Location header; it does **not** prove the browser opened the destination. `identity_codes` allows multiple codes and scopes per user. Multi-section instructor mappings are present in schema but currently only the lexicographically first section is used. Identifier secret rotation supports explicit `v1` and `v2` keys. Existing links retain their pinned version; a newly created course uses `HMAC_ACTIVE_VERSION`. Old keys must be retained while old links are active, and switching versions changes codes across newly rotated scopes.
 
@@ -157,7 +171,13 @@ This is a *test platform*, not a Canvas UI clone. Never expose the simulator key
 
 ## Browser state, Platform Storage, and instructor continuation
 
-When a Canvas iframe blocks cross-site cookies, the bridge supports LTI Platform Storage: an exact-origin, matching-frame request for a server-derived browser proof bound to its one-use D1 state. Otherwise it uses a Secure HttpOnly SameSite=None OIDC state cookie. Instructor tools open using a one-time top-level continuation ticket; Platform Storage-based launches additionally require explicit first-party confirmation. Chromium and Playwright WebKit synthetic cross-site tests passed, but **real Canvas/Safari/mobile validation is still required**.
+Every hosted deployment ties a launch to the browser that began it; only the local simulator can run without this. Two proofs are offered and either one is enough: a Secure HttpOnly SameSite=None state cookie, and LTI Platform Storage, which is an exact-origin, matching-frame request for a server-derived proof bound to the one-use D1 state. Canvas advertises storage on every web launch, including those it opens in a new tab, where there is no storage frame and the first-party cookie is used instead. A launch with neither proof is refused.
+
+An embedded launch opens the activity from a small page of the bridge rather than with an HTTP redirect, because Chrome applies a page's `form-action` policy to redirects that follow a form post and would block a destination that is not a Canvas origin.
+
+**Deep Linking stays inside the Canvas dialog.** Canvas listens for the answer from the frame it opened, so the link builder, the save and the signed return all happen in that frame. The builder needs no cookie: a one-use 256-bit challenge, issued only to the verified instructor, authorizes the save. The course, return address and platform data are read from the database, never from the form. Sending the form twice returns the same activity.
+
+The **dashboard** opens in a new tab through a one-time continuation ticket; Platform Storage-based launches additionally require explicit first-party confirmation. Each course has its own session cookie. A later launch in which Canvas no longer gives that person a teaching role ends their session for that course. Chromium and Playwright WebKit synthetic cross-site tests passed, but **real Canvas/Safari/mobile validation is still required**.
 
 ## Instructor-managed sections
 
@@ -232,7 +252,7 @@ The Worker supports a daily UTC Cron Trigger (`05:00 UTC`) for technical-state c
 
 **Education-record deletion is disabled by default.** It requires `RETENTION_ENABLED=1` **and all three explicit settings**: `RETENTION_LAUNCH_DAYS`, `RETENTION_IDENTITY_DAYS`, and `RETENTION_AUDIT_DAYS`. The minimum launch retention is 30 days, identity retention cannot be shorter than launch retention, and audit retention cannot be shorter than identity retention. Values above 3,650 days are rejected. Example policy for **simulator only**: `90`, `180`, and `365` days.
 
-Deletion runs in bounded chunks (300 old launch events and 300 old identities per run) and cascades manually through arrival events, identity-code mappings and instructor-managed sections; records with remaining attributable launches are preserved. Large historical backlogs may take multiple daily runs to clear. Periodic jobs do not delete configured links, active destination credentials, or verified instructor records. Real deployment must have ITS-approved retention, legal-hold, records-management, backup, appeal and disclosure procedures before enabling this setting.
+Each night, every stage deletes in batches of 1,000 rows and repeats up to ten times while full batches remain. It cascades through arrival events, identity-code mappings and sections; records with remaining attributable launches are preserved. Stages are independent, so one failure is reported without holding back the others. The job logs row counts per stage and names any stage that did not finish, and never logs identifiers. Instructor access records older than the identity period are deleted too, as are Canvas sections saved for a student whose launch was then refused. Periodic jobs do not delete configured links or active destination credentials. Removing an old generation also ends its once-per-student limit, so choose an identity period longer than the course. Real deployment must have ITS-approved retention, legal-hold, records-management, backup, appeal and disclosure procedures before enabling this setting.
 
 During local development, run `npx wrangler dev --local --test-scheduled` and invoke `http://localhost:8787/cdn-cgi/local/scheduled?cron=0+5+*+*+*` to test the scheduled handler. The simulator seeds deliberately aged synthetic records and the integration suite confirms that those records are removed without affecting current launches or mapping entries. Do not enable scheduled-test endpoints for production traffic.
 

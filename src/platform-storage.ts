@@ -6,9 +6,15 @@ export const platformStorageScript = `(()=>{
  if(!root||!status)return;
  const d=root.dataset;
  const fail=()=>{status.textContent='Canvas browser storage is unavailable. Close this window and reopen the activity from Canvas in a full window. Do not retry from this page.';status.setAttribute('role','alert');};
+ // A top-level window has no platform frame beside it, but its cookies are
+ // first-party, so the launch continues on the cookie set with this page.
+ const proceed=()=>location.replace(d.redirect);
+ if(d.mode==='put'&&window.parent===window)return proceed();
  let target;
- try{target=d.target==='_parent'?window.parent:window.parent.frames[d.target];}catch{return fail();}
- if(!target||target===window)return fail();
+ try{target=d.target==='_parent'?window.parent:window.parent.frames[d.target];}catch{}
+ // Without storage the browser may still hold the cookie. Only the server
+ // decides: it refuses a launch that has neither proof.
+ if(!target||target===window)return d.mode==='put'?proceed():fail();
  function request(subject,value){
    return new Promise((resolve,reject)=>{
      const message_id=crypto.randomUUID();
@@ -29,8 +35,8 @@ export const platformStorageScript = `(()=>{
  }
  (async()=>{
    if(d.mode==='put'){
-     if(await request('lti.put_data',d.proof)!==d.proof)throw Error('storage write mismatch');
-     location.replace(d.redirect);
+     await request('lti.put_data',d.proof).catch(()=>{});
+     proceed();
    }else{
      const proof=await request('lti.get_data');
      if(typeof proof!=='string'||!/^[A-Za-z0-9_-]{27}$/.test(proof))throw Error('storage proof absent');
@@ -41,3 +47,10 @@ export const platformStorageScript = `(()=>{
    }
  })().catch(fail);
 })();`;
+
+/**
+ * Opens the activity from a page of our own. The storage form above posts to this
+ * site, and Chrome applies that page's form-action rule to every redirect that
+ * follows, so a direct 303 to an outside activity would be blocked.
+ */
+export const forwardScript = `(()=>{const link=document.getElementById('forward-link');if(link)location.replace(link.href);})();`;

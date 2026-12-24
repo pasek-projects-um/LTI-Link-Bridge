@@ -19,7 +19,7 @@ Deploy the restricted pilot to an authorized, isolated HTTPS Worker and D1 datab
 | Public JWK URL | Approved tool origin + `/lti/jwks` |
 | Privacy | Anonymous (opaque LTI subject still required) |
 | LTI Advantage service scopes | None |
-| Custom field | `bridge_section_ids=$Canvas.course.sectionIds` |
+| Custom field | `bridge_section_ids=$Canvas.course.sectionIds` only. A second field, `bridge_canvas_user_id`, appears only if the installation was set to request the numeric user ID; it is not part of this test |
 | Placements | Course navigation (admin visibility, disabled by default), assignment selection, module link selection |
 
 4. Save and enable the key in **Test only**. Copy its Client ID. Do not install at the root or sub-account level: the intended deployment is the single test course. Confirm the key's availability is consistent with ITS test policy.

@@ -12,6 +12,14 @@ const claim = 'https://purl.imsglobal.org/spec/lti/claim/';
 const deepClaim = 'https://purl.imsglobal.org/spec/lti-dl/claim/';
 const instructorRole = 'http://purl.imsglobal.org/vocab/lis/v2/membership#Instructor';
 const learnerRole = 'http://purl.imsglobal.org/vocab/lis/v2/membership#Learner';
+// The role combinations that Canvas itself sends (lib/lti/substitutions_helper.rb):
+// a teaching assistant carries the plain Instructor role as well.
+const canvasRoles = {
+  instructor: [instructorRole],
+  ta: ['http://purl.imsglobal.org/vocab/lis/v2/membership/Instructor#TeachingAssistant', instructorRole],
+  testuser: [learnerRole, 'http://purl.imsglobal.org/vocab/lti/system/person#TestUser'],
+  spoof: ['https://example.invalid/vocab#Instructor']
+};
 const placements = new Map();
 const htmlEscape = value => String(value).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const send = (res, code, body, headers = {}) => { res.writeHead(code, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', ...headers }); res.end(body); };
@@ -41,6 +49,7 @@ function hintFrom(url) {
     bad: url.searchParams.get('bad') || '',
     customLink: url.searchParams.get('customLink') || '',
     sectionIds: url.searchParams.get('sectionIds'),
+    canvasId: url.searchParams.get('canvasId'),
     storage: url.searchParams.get('storage')||'',
     missing: url.searchParams.get('missing') || '',
     deployment: url.searchParams.get('deployment') || 'sim-deployment'
@@ -51,7 +60,7 @@ async function makeToken(query) {
   const bad = hint.bad;
   const deep = hint.kind === 'deep';
   const now = Math.floor(Date.now() / 1000);
-  const custom = deep || hint.kind === 'dashboard' || hint.missing === 'custom' ? undefined : { bridge_link_id: hint.customLink || hint.link, ...(hint.sectionIds!==null?{bridge_section_ids:hint.sectionIds}:{}) };
+  const custom = deep || hint.kind === 'dashboard' || hint.missing === 'custom' ? undefined : { bridge_link_id: hint.customLink || hint.link, ...(hint.sectionIds!==null?{bridge_section_ids:hint.sectionIds}:{}),...(hint.canvasId!==null?{bridge_canvas_user_id:hint.canvasId}:{}) };
   const claims = {
     nonce: query.get('nonce'),
     [claim + 'target_link_uri']: bad==='target'?'https://wrong.example/launch':bridge+'/lti/launch',
@@ -60,7 +69,7 @@ async function makeToken(query) {
     [claim + 'deployment_id']: bad === 'deployment' ? 'unknown-deployment' : hint.deployment,
     [claim + 'context']: { id: hint.course, title: 'Simulated ' + hint.course },
     [claim + 'resource_link']: { id: deep ? 'instructor-deep-link' : hint.kind === 'dashboard' ? 'instructor-dashboard' : 'resource:' + hint.course + ':' + (hint.placement || hint.link) },
-    [claim + 'roles']: [hint.role === 'instructor' ? instructorRole : hint.role === 'ta' ? 'http://purl.imsglobal.org/vocab/lis/v2/membership#TeachingAssistant' : hint.role === 'spoof' ? 'https://example.invalid/vocab#Instructor' : learnerRole],
+    [claim + 'roles']: canvasRoles[hint.role] || [learnerRole],
     ...(custom ? { [claim + 'custom']: custom } : {}),
     ...(deep ? { [deepClaim + 'deep_linking_settings']: { deep_link_return_url: hint.bad === 'return' ? 'https://attacker.invalid/steal' : issuer + '/return', data: encode({ course: hint.course, user: hint.user }), accept_types: ['ltiResourceLink'], accept_presentation_document_targets: ['iframe', 'window'] } } : {})
   };
@@ -144,7 +153,10 @@ const app = createServer(async (req, res) => {
       const list = placements.get(original.course) || [];
       for (const item of items) list.push({ title: item.title, link: item.custom.bridge_link_id, course: original.course });
       placements.set(original.course, list);
-      return send(res, 200, landing('Link inserted into simulated Canvas', '<p>Deep Linking response verified and activity saved in simulated course ' + htmlEscape(original.course) + '.</p><a href="/">Simulator home</a>'));
+      return send(res, 200, landing('Link inserted into simulated Canvas', '<p>Deep Linking response verified and activity saved in simulated course ' + htmlEscape(original.course) + '.</p><a href="/">Simulator home</a>' +
+        // Canvas's own return page hands the link to window.opener || window.parent.
+        // Returned from a separate tab, that message reaches nobody.
+        '<script>(window.opener||window.parent).postMessage({subject:"LtiDeepLinkingResponse"},"*")</script>'));
     }
     if (url.pathname === '/links') return send(res, 200, JSON.stringify(Object.fromEntries(placements)), { 'Content-Type': 'application/json' });
     if (url.pathname === '/activity') {
@@ -174,9 +186,17 @@ app.listen(port, 'localhost', () => console.log('Simulated Canvas platform at ' 
 createServer((req,res)=>{
  const u=new URL(req.url,'http://127.0.0.1:8790');
  const mode=u.searchParams.get('mode')||'normal';
- const query=new URLSearchParams({storage:'1',user:u.searchParams.get('user')||'embedded-student',sectionIds:'42',...(u.searchParams.get('kind')==='deep'?{kind:'deep',role:'instructor'}:{})});
+ const query=new URLSearchParams({storage:'1',...(u.searchParams.get('link')?{link:u.searchParams.get('link')}:{}),user:u.searchParams.get('user')||'embedded-student',sectionIds:'42',...(u.searchParams.get('kind')==='deep'?{kind:'deep',role:'instructor'}:{})});
  const frame=issuer+'/storage-frame?mode='+encodeURIComponent(mode);
  const launch=issuer+'/start?'+query.toString();
  const malicious=['wrong-source','wrong-origin'].includes(mode)?'<iframe title="Wrong source" name="relay" src="'+issuer+'/storage-frame?mode=relay"></iframe><script>addEventListener("message",e=>{if(e.origin!=="'+issuer+'"||e.source!==frames.post_message_forwarding||!e.data?.reply)return;if(e.data.relay==="wrong-source")frames.relay.postMessage({reply:e.data.reply},"'+issuer+'");else frames.activity.postMessage(e.data.reply,"'+new URL(bridge).origin+'");});</script>':'';
- send(res,200,landing('Cross-site simulated Canvas','<iframe title="Storage" name="post_message_forwarding" src="'+htmlEscape(frame)+'"></iframe><iframe title="LTI activity" name="activity" src="'+htmlEscape(launch)+'" width="900" height="700"></iframe>'+malicious));
+ send(res,200,landing('Cross-site simulated Canvas','<iframe title="Storage" name="post_message_forwarding" src="'+htmlEscape(frame)+'"></iframe><iframe title="LTI activity" name="activity" src="'+htmlEscape(launch)+'" width="900" height="700"></iframe><p id="canvas-status"></p><script>addEventListener("message",e=>{if(e.origin==="'+issuer+'"&&e.data?.subject==="LtiDeepLinkingResponse")document.getElementById("canvas-status").textContent="Canvas received the activity";});</script>'+malicious));
 }).listen(8790,'127.0.0.1');
+
+// A destination on an origin that is NOT one of the Canvas origins, as every real
+// activity is. The other seeded activities live on the simulator's own origin, which
+// hides anything that treats Canvas addresses and activity addresses alike.
+createServer((req,res)=>{
+ const u=new URL(req.url,'http://127.0.0.1:8791');
+ send(res,200,landing('External activity opened','<p>Separate-origin destination.</p><pre>'+htmlEscape(JSON.stringify(Object.fromEntries(u.searchParams)))+'</pre>'));
+}).listen(8791,'127.0.0.1');

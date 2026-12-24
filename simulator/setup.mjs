@@ -27,6 +27,7 @@ const vars = [
   'ENABLE_LOCAL_HTTP=1',
   'DESTINATION_ALLOWLIST=localhost,127.0.0.1',
   'CANVAS_API_TOKENS='+JSON.stringify({'sim-1':'simulator-canvas-api-token'}),
+  'REQUEST_CANVAS_USER_ID=1',
   'RETENTION_ENABLED=1',
   'RETENTION_LAUNCH_DAYS=90',
   'RETENTION_IDENTITY_DAYS=180',
@@ -43,6 +44,7 @@ const bootstrap = [
   "INSERT OR IGNORE INTO links(id,deployment_id,course_id,title,destination,user_scope,forward_user,forward_course,forward_section,forward_link,forward_launch,section_required,created_by,created_at) VALUES('sim-activity-a','sim-1','course-a','Simulation Activity A','http://localhost:8788/activity?keep=yes#test','course',1,1,1,1,1,0,'teacher-1','" + now + "');",
   "INSERT OR IGNORE INTO links(id,deployment_id,course_id,title,destination,user_scope,forward_user,forward_course,forward_section,forward_link,forward_launch,section_required,created_by,created_at) VALUES('sim-activity-b','sim-1','course-a','Simulation Activity B','http://localhost:8788/activity','activity',1,1,0,1,1,0,'teacher-1','" + now + "');",
   "INSERT OR IGNORE INTO links(id,deployment_id,course_id,title,destination,user_scope,forward_user,forward_course,forward_section,forward_link,forward_launch,section_required,created_by,created_at) VALUES('sim-activity-c','sim-1','course-b','Course B Activity','http://localhost:8788/activity','course',1,1,0,1,1,0,'teacher-2','" + now + "');",
+  "INSERT OR IGNORE INTO links(id,deployment_id,course_id,title,destination,user_scope,forward_user,forward_course,forward_section,forward_link,forward_launch,section_required,created_by,created_at) VALUES('sim-activity-external','sim-1','course-a','Separate-origin Activity','http://127.0.0.1:8791/activity','course',1,1,0,1,1,0,'teacher-1','" + now + "');",
   "INSERT OR IGNORE INTO section_memberships(deployment_id,course_id,user_id,section_id,source) VALUES('sim-1','course-a','student-1','section-1','simulator');",
   "INSERT OR IGNORE INTO section_memberships(deployment_id,course_id,user_id,section_id,source) VALUES('sim-1','course-a','student-1','section-2','simulator');",
   ...Array.from({length:450},(_,i)=>{const user='cursor-student-'+String(i).padStart(3,'0');return [

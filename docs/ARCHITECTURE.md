@@ -18,14 +18,14 @@ flowchart LR
 1. Canvas initiates `/lti/login` with issuer/client/target and login hints. The Worker checks the configured trusted registration and exact `/lti/launch` target, then stores a random state/nonce with expiry in D1.
 2. A compatible browser receives a Secure HttpOnly SameSite=None state cookie. When Canvas advertises a Platform Storage target, a same-origin bridge page instead exchanges a server-derived browser proof with the *registered* platform's named frame using exact `postMessage` origin, source, subject, key and request ID validation. The proof does not replace platform token signature verification; missing/mismatched evidence fails closed.
 3. Canvas posts `id_token` to `/lti/launch`; the Worker verifies signature, issuer, audience, nonce, deployment, signed target, course/role and expiration. D1 state is consumed once, atomically, to reject replay.
-4. The signed `context.id` and `resource_link.id` bind the placement to its instructor-configured bridge activity. Conflicting assignments are rejected. The destination must match an approved hostname and HTTPS policy.
+4. The signed `context.id` and `resource_link.id` bind the placement to its instructor-configured bridge activity. If Canvas signs a different activity of the same course for that placement, a student's launch is refused; a verified instructor's launch confirms the change, with an audit record. The destination must match an approved hostname and HTTPS policy.
 5. HMAC keys derive course/student/section/participation pseudonyms. The signed Canvas section custom field is preferred in pilot; manual instructor mappings take precedence. A required unresolved section blocks launch. The activity's reuse/generation policy applies **per Canvas user and placement**.
-6. The Worker records the attempt, protected identity mapping, generation, accepted launch and exact ordered outgoing query snapshot **before** returning a 303. A failed D1 write blocks redirect. The destination receives only configured query fields, but can log/link those codes.
-7. Instructor dashboard, identity/launch exports, and manual section edits require a recently verified course-scoped instructor session. CSV mappings contain sensitive education-record-relevant data; export activity is audited.
+6. The Worker records the attempt, protected identity mapping, generation, accepted launch and exact ordered outgoing query snapshot **before** sending the browser on (a 303, or for an embedded storage launch a same-origin page that navigates, because Chrome applies `form-action` to redirects after a form post). A failed D1 write blocks the visit. The destination receives the configured fields plus `generation`, and `live_session` when used, and can log/link those codes.
+7. Instructor dashboard, identity/launch exports, and manual section edits require a recently verified course-scoped instructor session. CSV mappings contain sensitive education-record-relevant data; every export of any type, and every link creation, writes an audit event.
 
 ## Deep Linking and instructor sessions
 
-The signed LTI Deep Linking request specifies an approved return origin and expiring one-use context. An instructor enters the link builder from a one-use top-level continuation ticket to avoid third-party cookie restrictions; Platform Storage-origin launches additionally require explicit first-party session confirmation. A valid CSRF-protected form creates a link and consumes the Deep Linking context atomically, signs an RS256 response with the tool private JWK and returns it to Canvas. Instructors still schedule/publish/assign in Canvas. The optional arrival callback and live classroom codes are **not enabled in restricted pilot**.
+The signed LTI Deep Linking request specifies an approved return origin and expiring one-use context. Canvas accepts the answer only from the frame or window it opened, so the link builder is the launch response itself and needs no cookie: the one-use context secret authorizes the save. The form creates a link and consumes the context atomically, signs an RS256 response with the tool private JWK and returns it to Canvas from the same frame. The dashboard instead opens in a new tab from a one-use continuation ticket; Platform Storage-origin launches additionally require explicit first-party session confirmation there. Instructors still schedule/publish/assign in Canvas. The optional arrival callback and live classroom codes are **not enabled in restricted pilot**.
 
 ## Data classes and controls
 
@@ -38,6 +38,10 @@ The signed LTI Deep Linking request specifies an approved return origin and expi
 | HMAC secrets, signing private JWK, optional REST tokens | Worker Secrets | Never commit or transmit in URLs, emails or issue threads |
 | Browser/destination pseudonymous query values | Approved destination URL | Destination owns confidentiality/access and may log them |
 | Arrival assertions/live code cohorts (nonpilot) | Separate D1 tables and optional destination secrets | Not physical presence or independently attested completion |
+
+**Roles:** Canvas gives a teaching assistant the plain Instructor role together with the TeachingAssistant sub-role. `src/roles.ts` checks both, so a teaching assistant is never mistaken for the instructor, including someone who is both in the same course. Assistants get the instructor pages only in a course whose instructor allows it under **Course settings**. That is checked on every request, so turning it off ends open sessions at once, and only the instructor can change it.
+
+**Numeric Canvas user ID:** Two switches must both be on. `REQUEST_CANVAS_USER_ID=1` adds the signed custom field `$Canvas.user.id` to the developer-key JSON. The course instructor then chooses whether the course keeps it. The number is stored only in `identities`, appears only on the sections page and in the identity export, and is never part of a destination URL. Turning the course setting off deletes the numbers kept for that course.
 
 **Retention:** expired auth states/tickets are removed automatically; education-record deletion is opt-in only after policy approval. Backups, legal holds, residency, incident handling and breach reporting need account/institution decisions. **No real student records without approval.**
 
@@ -58,6 +62,7 @@ The signed LTI Deep Linking request specifies an approved return origin and expi
 | Optional nonpilot REST enrollment lookup | `src/canvas.ts` |
 | Allowlisted URL forwarding/field collision validation | `src/links.ts` |
 | Atomic launch/generation, attempts, outbound snapshots | `src/launch-recording.ts`, `src/generation-policy.ts` |
+| Role decisions, report filters | `src/roles.ts`, `src/time-range.ts` |
 | Sessions/retention | `src/live-sessions.ts`, `src/retention.ts` |
 | Hosted fake-LMS demo | `src/demo-platform.ts`, `scripts/prepare-hosted-demo.mjs` |
 | Schema/test evidence | `migrations/`, `tests/`, `.github/workflows/` |

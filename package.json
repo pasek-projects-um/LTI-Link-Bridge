@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev --local",
-    "test": "node --test tests/crypto.test.mjs tests/sdk.test.mjs tests/preflight.test.mjs tests/canvas-config.test.mjs tests/demo-platform.test.mjs",
+    "test": "node --test tests/crypto.test.mjs tests/sdk.test.mjs tests/preflight.test.mjs tests/canvas-config.test.mjs tests/demo-platform.test.mjs tests/database.test.mjs tests/roles-and-settings.test.mjs tests/platform-storage.test.mjs",
     "typecheck": "tsc --noEmit",
     "db:local": "wrangler d1 migrations apply DB --local",
     "db:remote": "wrangler d1 migrations apply DB --remote",
@@ -14,7 +14,8 @@
     "preflight": "node scripts/preflight.mjs",
     "pilot:registration": "node scripts/pilot-registration.mjs",
     "demo:local": "node scripts/demo-local.mjs",
-    "test:browser": "node --test tests/browser.test.mjs"
+    "test:browser": "node --test tests/browser.test.mjs",
+    "test:browser:embedded": "node --test tests/storage-browser.test.mjs"
   },
   "dependencies": {
     "jose": "^6.0.0"

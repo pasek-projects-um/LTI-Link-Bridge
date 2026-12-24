@@ -20,14 +20,14 @@ npm run preflight -- --config pilot.json --registration pilot-registration.json
 npm run --silent pilot:registration -- pilot.json pilot-registration.json > pilot-registration.sql
 npx wrangler d1 execute DB --remote --config pilot.json --file=pilot-registration.sql
 ```
-The generator inserts a new registration only; duplicate IDs fail instead of overwriting trust configuration. Review the SQL and database target before executing.
+The generator inserts a new registration only; duplicate IDs fail instead of overwriting trust configuration. Choose the `institution` text once: it is part of every pseudonym, as are the issuer, client ID and deployment ID, so changing any of them later gives every student a new code. Review the SQL and database target before executing.
 
 ## 5. Acceptance (record browser and outcome)
 - Instructor opens course navigation and creates a Deep Linking activity in an assignment and a module.
 - Use repeat mode and course/activity pseudonyms, no live code or fixed parameters. Destination should show only synthetic pseudonyms; verify no raw IDs, names, email, tokens or secrets in destination request.
 - Two synthetic students in distinct sections launch twice; test stable user codes and different launch IDs. Section IDs are requested via signed `$Canvas.course.sectionIds`; missing/unexpanded claims fail closed for required sections unless manually mapped. No REST credential needed. Compare actual sections in Canvas.
-- Instructor can export mapping; students and TAs cannot access instructor pages. Another course cannot view the first course. Replays and wrong target fail.
-- Test Chrome, Firefox, Safari and mobile. Browser-bound OIDC state is required in the restricted pilot; cross-site cookie blocking may prevent iframe launches. Test top-level launch first, then embedded Deep Linking. When Canvas supplies a storage target, the tool uses Platform Storage with a separate server-verified browser proof and exact registered SSO origin. Unavailable storage fails closed; retry in a full-window Canvas launch without a storage target. Canvas mobile may not respond to postMessages, so actual mobile acceptance remains open. Never disable state binding to make an institutional test pass.
+- Instructor can export mapping; students cannot access instructor pages. TAs cannot either until the instructor allows it under Course settings, and lose access at once when it is turned off (Canvas sends a TA the Instructor role as well, so test this with a real TA enrollment). Leave `REQUEST_CANVAS_USER_ID` at `0` unless ITS has agreed to the extra field; changing it means updating the developer key from `/lti/config.json`. Another course cannot view the first course. Replays and wrong target fail.
+- Test Chrome, Firefox, Safari and mobile. Browser-bound OIDC state is required in the restricted pilot; cross-site cookie blocking may prevent iframe launches. Test top-level launch first, then embedded Deep Linking. Canvas supplies a storage target on every web launch. The tool then sets its state cookie and also stores a separate server-verified proof through the exact registered SSO origin; either one completes the launch. With neither, the launch fails closed: retry with the activity opened in a new tab. Include one approved destination on a different host from Canvas, and confirm in Chrome that it opens while embedded. Canvas mobile may not respond to postMessages, so actual mobile acceptance remains open. Never disable state binding to make an institutional test pass.
 - Record HTTP failure reference and send it to maintainer, who checks the redacted Worker log. Do not share tokens, URLs with state or cookies.
 - Revoke test registration and remove synthetic DB after the agreed test window. Keep evidence only under approved policy.
 
@@ -51,7 +51,7 @@ For a first deployment, explicitly create a new Worker and D1 in the authorized 
 
 See [ITS operational and review worksheet](ITS-OPERATIONS-AND-REVIEW.md) for incident handling, rollback, access and data deletion ownership, HECVAT/accessibility evidence gaps. Run `node scripts/verify-pilot-host.mjs pilot.json` only after authorized deployment. This is read-only and must pass before sending ITS a registration URL.
 
-Embedded storage-based instructor launches require an explicit first-party confirmation in the new tab before opening the builder/dashboard. This avoids relying on cookies set during an automatic cross-site redirect. Only the explicitly enabled HTTP loopback simulator can omit Secure on the top-level Lax instructor cookie; all HTTPS deployments retain Secure.
+Deep Linking is completed inside the Canvas dialog and needs no confirmation or new tab. Embedded storage-based instructor launches require an explicit first-party confirmation in the new tab before opening the dashboard. This avoids relying on cookies set during an automatic cross-site redirect. Only the explicitly enabled HTTP loopback simulator can omit Secure on the top-level Lax instructor cookie; all HTTPS deployments retain Secure.
 
 The separate [hosted signed demonstration package](ITS-HOSTED-DEMO.md) can be deployed on two approved HTTPS origins with an independently isolated D1 and keys. It cannot be registered in real Canvas. The actual review and registration URLs remain pending authorized provisioning.
 

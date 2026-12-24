@@ -132,35 +132,34 @@ test('verified instructor sees history but student cannot retrieve protected CSV
   const unauth=await fetch(bridge+'/instructor/export?course=course-a&deployment=sim-1&type=identities');
   assert.equal(unauth.status,403);
 });
-test('Deep Linking creates a link returned as a signed Canvas content item', async () => {
-  const initiated = await launch({ role:'instructor', kind:'deep', user:'teacher-1' });
+/** Deep Linking as Canvas does it: the builder is the launch response itself. */
+async function openBuilder(query={}) {
+  const initiated=await launch({role:'instructor',kind:'deep',user:'teacher-1',...query});
   assert.equal(initiated.post.status,200);
-  const cookie=initiated.post.headers.get('set-cookie').split(';')[0];
-  const startHtml=await initiated.post.text();
-  const match=startHtml.match(/href="([^"]+)"/);
-  assert.ok(match,'Deep Linking builder link');
-  const continued=await fetch(bridge+decodeHtml(match[1]),{redirect:'manual'});
-  assert.equal(continued.status,303);
-  const topLevelCookie=continued.headers.get('set-cookie').split(';')[0];
-  assert.match(continued.headers.get('set-cookie'),/SameSite=Lax/);
-  const builder=await fetch(new URL(continued.headers.get('location'),bridge),{headers:{Cookie:topLevelCookie}});
-  assert.equal(builder.status,200);
-  const replay=await fetch(bridge+decodeHtml(match[1]),{redirect:'manual'});
-  assert.equal(replay.status,403);
-  const builderHtml=await builder.text();
-  const data={
-    course:hidden(builderHtml,'course'), deployment:hidden(builderHtml,'deployment'),
-    return:hidden(builderHtml,'return'), data:hidden(builderHtml,'data'),
-    deep_challenge:hidden(builderHtml,'deep_challenge'),
-    csrf:hidden(builderHtml,'csrf'),title:'Created by integration test',
-    destination:sim+'/activity?preexisting=ok',
-    scope:'course', user:'on',course_code:'on',link:'on',launch:'on'
-  };
-  const created=await fetch(bridge+'/instructor/create',{method:'POST',headers:{Cookie:cookie,Origin:bridge},body:new URLSearchParams(data)});
+  const html=await initiated.post.text();
+  assert.match(html,/Save and return to Canvas/);
+  const challenge=hidden(html,'deep_challenge');
+  // No cookie: Canvas shows this page in a frame, where the browser may keep none.
+  const save=fields=>fetch(bridge+'/instructor/create',{method:'POST',headers:{Origin:bridge},body:new URLSearchParams({deep_challenge:challenge,...fields})});
+  return {html,challenge,save,response:initiated.post};
+}
+const dashboardCookie=(user='teacher-1',course='course-a')=>dashboardCookieAs('instructor',user,course);
+async function dashboardCookieAs(role,user,course) {
+  const teacher=await launch({role,kind:'dashboard',user,course});
+  assert.equal(teacher.post.status,200);
+  return teacher.post.headers.get('set-cookie').split(';')[0];
+}
+test('Deep Linking builds, saves and returns a signed link without a cookie or a second tab', async () => {
+  const {html,save,response}=await openBuilder();
+  assert.equal(response.headers.get('set-cookie'),null);
+  assert.doesNotMatch(html,/target="_blank"/);
+  assert.doesNotMatch(html,/\/return/,'Canvas return address must not travel through the browser form');
+  const created=await save({title:'Created by integration test',destination:sim+'/activity?preexisting=ok',
+    scope:'course',user:'on',course_code:'on',link:'on',launch:'on'});
   assert.equal(created.status,200);
   const formHtml=await created.text();
-  const signed=hidden(formHtml,'JWT');
-  const returned=await fetch(sim+'/return',{method:'POST',body:new URLSearchParams({JWT:signed})});
+  assert.equal(decodeHtml(formHtml.match(/id="return" method="post" action="([^"]+)"/)[1]),sim+'/return');
+  const returned=await fetch(sim+'/return',{method:'POST',body:new URLSearchParams({JWT:hidden(formHtml,'JWT')})});
   assert.equal(returned.status,200);
   const items=await (await fetch(sim+'/links')).json();
   const createdLink=items['course-a'].at(-1).link;
@@ -218,18 +217,23 @@ test('Deep Linking refuses platform-signed callback to an unregistered origin',a
   assert.equal(attempt.post.headers.get('set-cookie'),null);
   assert.equal(attempt.post.headers.get('location'),null);
 });
-test('instructor cannot modify Deep Linking callback or signed data through builder URL',async()=>{
-  const initiated=await launch({role:'instructor',kind:'deep',user:'teacher-1'});
-  assert.equal(initiated.post.status,200);
-  const cookie=initiated.post.headers.get('set-cookie').split(';')[0];
-  const html=await initiated.post.text();
-  const href=decodeHtml(html.match(/href="([^"]+)"/)[1]);
-  const continueResult=await fetch(bridge+href,{redirect:'manual'});
-  assert.equal(continueResult.status,303);
-  const builderUrl=new URL(continueResult.headers.get('location'),bridge);
-  builderUrl.searchParams.set('return','https://attacker.invalid/steal');
-  const tampered=await fetch(builderUrl,{headers:{Cookie:cookie}});
-  assert.equal(tampered.status,403);
+test('a builder form cannot choose its course, return address or signed data',async()=>{
+  const {save}=await openBuilder();
+  const created=await save({title:'Tampered fields',destination:sim+'/activity',user:'on',
+    return:'https://attacker.invalid/steal',data:'forged',course:'course-b',deployment:'sim-2'});
+  assert.equal(created.status,200);
+  const html=await created.text();
+  assert.doesNotMatch(html,/attacker/);
+  const claims=JSON.parse(Buffer.from(hidden(html,'JWT').split('.')[1],'base64url'));
+  assert.notEqual(claims['https://purl.imsglobal.org/spec/lti-dl/claim/data'],'forged');
+  assert.equal(claims['https://purl.imsglobal.org/spec/lti/claim/deployment_id'],'sim-deployment');
+  const id=claims['https://purl.imsglobal.org/spec/lti-dl/claim/content_items'][0].custom.bridge_link_id;
+  assert.equal((await launch({user:'student-1',link:id})).post.status,303);
+  assert.equal((await launch({user:'student-1',link:id,course:'course-b',bad:''})).post.status,403);
+  const guess=await fetch(bridge+'/instructor/create',{method:'POST',headers:{Origin:bridge},body:new URLSearchParams({deep_challenge:'A'.repeat(43),title:'x',destination:sim+'/activity'})});
+  assert.equal(guess.status,403);
+  const foreign=await fetch(bridge+'/instructor/create',{method:'POST',headers:{Origin:'https://attacker.invalid'},body:new URLSearchParams({title:'x'})});
+  assert.equal(foreign.status,403);
 });
 
 test('optional destination-side arrivals require per-link credentials and resist replay',async()=>{
@@ -287,11 +291,9 @@ test('optional destination-side arrivals require per-link credentials and resist
 test('only exact recognized LTI instructor roles grant course dashboard access',async()=>{
   const spoof=await launch({role:'spoof',kind:'dashboard',user:'role-spoof'});
   assert.equal(spoof.post.status,403);
-  const assistant=await launch({role:'ta',kind:'dashboard',user:'ta-1'});
-  assert.equal(assistant.post.status,200);
-  const cookie=assistant.post.headers.get('set-cookie').split(';')[0];
-  const page=await fetch(bridge+'/instructor?course=course-a&deployment=sim-1',{headers:{Cookie:cookie}});
-  assert.equal(page.status,200);
+  const assistant=await launch({role:'ta',kind:'dashboard',user:'ta-1',bad:''});
+  assert.equal(assistant.post.status,403);
+  assert.match(await assistant.post.text(),/after the course instructor allows it/);
 });
 test('concurrent genuine student launches yield distinct durable events',async()=>{
   const launches=await Promise.all(Array.from({length:12},(_,i)=>launch({user:'concurrent-'+i,link:'sim-activity-a'})));
@@ -306,21 +308,9 @@ test('concurrent genuine student launches yield distinct durable events',async()
   for(const launchId of uuids)assert.ok(csv.includes(launchId),'Missing durable launch '+launchId);
 });
 test('new courses use the explicitly active HMAC version; existing courses stay pinned',async()=>{
-  const teacher=await launch({role:'instructor',kind:'deep',user:'teacher-c',course:'course-c'});
-  assert.equal(teacher.post.status,200);
-  const landing=await teacher.post.text(),href=decodeHtml(landing.match(/href="([^"]+)"/)[1]);
-  const resumed=await fetch(bridge+href,{redirect:'manual'});
-  assert.equal(resumed.status,303);
-  const cookie=resumed.headers.get('set-cookie').split(';')[0];
-  const builder=await fetch(new URL(resumed.headers.get('location'),bridge),{headers:{Cookie:cookie}});
-  assert.equal(builder.status,200);
-  const page=await builder.text();
-  const created=await fetch(bridge+'/instructor/create',{method:'POST',headers:{Cookie:cookie,Origin:bridge},body:new URLSearchParams({
-    course:hidden(page,'course'),deployment:hidden(page,'deployment'),return:hidden(page,'return'),
-    data:hidden(page,'data'),deep_challenge:hidden(page,'deep_challenge'),csrf:hidden(page,'csrf'),
-    title:'V2 Test Activity',destination:sim+'/activity',scope:'course',
-    user:'on',course_code:'on',link:'on',launch:'on'
-  })});
+  const {save}=await openBuilder({user:'teacher-c',course:'course-c'});
+  const cookie=await dashboardCookie('teacher-c','course-c');
+  const created=await save({title:'V2 Test Activity',destination:sim+'/activity',scope:'course',user:'on',course_code:'on',link:'on',launch:'on'});
   assert.equal(created.status,200);
   const jwt=hidden(await created.text(),'JWT');
   const finish=await fetch(sim+'/return',{method:'POST',body:new URLSearchParams({JWT:jwt})});
@@ -465,20 +455,9 @@ test('activity creation rejects overly long titles and unsafe section IDs server
 });
 
 test('disabled forwarding strips stale bridge-managed query parameters',async()=>{
-  const teacher=await launch({role:'instructor',kind:'deep',user:'teacher-1'});
-  assert.equal(teacher.post.status,200);
-  const landing=await teacher.post.text();
-  const resume=decodeHtml(landing.match(/href="([^"]+)"/)[1]);
-  const continued=await fetch(bridge+resume,{redirect:'manual'});
-  const cookie=continued.headers.get('set-cookie').split(';')[0];
-  const form=await fetch(new URL(continued.headers.get('location'),bridge),{headers:{Cookie:cookie}});
-  const html=await form.text();
-  const created=await fetch(bridge+'/instructor/create',{method:'POST',headers:{Cookie:cookie,Origin:bridge},body:new URLSearchParams({
-    course:hidden(html,'course'),deployment:hidden(html,'deployment'),return:hidden(html,'return'),
-    data:hidden(html,'data'),deep_challenge:hidden(html,'deep_challenge'),csrf:hidden(html,'csrf'),title:'No User Forwarding',
-    destination:sim+'/activity?keep=1&user=U_fake&section=S_fake',scope:'course',
-    course_code:'on',link:'on',launch:'on'
-  })});
+  const {save}=await openBuilder();
+  const created=await save({title:'No User Forwarding',destination:sim+'/activity?keep=1&user=U_fake&section=S_fake',
+    scope:'course',course_code:'on',link:'on',launch:'on'});
   assert.equal(created.status,200);
   const signed=hidden(await created.text(),'JWT');
   assert.equal((await fetch(sim+'/return',{method:'POST',body:new URLSearchParams({JWT:signed})})).status,200);
@@ -506,29 +485,21 @@ test('rejects requiring a section when section forwarding is disabled',async()=>
   assert.equal(bad.status,400);
 });
 
-test('Deep Linking context is single-use and rejects replays after saving',async()=>{
-  const start=await launch({role:'instructor',kind:'deep',user:'teacher-1'});
-  assert.equal(start.post.status,200);
-  const href=decodeHtml((await start.post.text()).match(/href="([^"]+)"/)[1]);
-  const continued=await fetch(bridge+href,{redirect:'manual'});
-  assert.equal(continued.status,303);
-  const cookie=continued.headers.get('set-cookie').split(';')[0];
-  const builder=await fetch(new URL(continued.headers.get('location'),bridge),{headers:{Cookie:cookie}});
-  assert.equal(builder.status,200);
-  const html=await builder.text();
-  const postData={
-    course:hidden(html,'course'),deployment:hidden(html,'deployment'),return:hidden(html,'return'),
-    data:hidden(html,'data'),deep_challenge:hidden(html,'deep_challenge'),csrf:hidden(html,'csrf'),
-    title:'One time only',destination:sim+'/activity',scope:'course',user:'on'
+test('a builder form sent twice returns the same activity and never creates a second one',async()=>{
+  const {save}=await openBuilder();
+  const linkOf=async res=>{
+    assert.equal(res.status,200);
+    const claims=JSON.parse(Buffer.from(hidden(await res.text(),'JWT').split('.')[1],'base64url'));
+    return claims['https://purl.imsglobal.org/spec/lti-dl/claim/content_items'][0].custom.bridge_link_id;
   };
-  const send=()=>fetch(bridge+'/instructor/create',{method:'POST',headers:{Cookie:cookie,Origin:bridge},body:new URLSearchParams(postData)});
-  const first=await send();
-  assert.equal(first.status,200);
-  const second=await send();
-  assert.equal(second.status,403,'Replayed Deep Linking context must not create another link');
-  const url=new URL(continued.headers.get('location'),bridge);
-  const again=await fetch(url,{headers:{Cookie:cookie}});
-  assert.equal(again.status,403,'Consumed Deep Linking context cannot be reopened');
+  const title='One time only '+crypto.randomUUID();
+  const fields={title,destination:sim+'/activity',scope:'course',user:'on'};
+  const ids=await Promise.all([save(fields),save(fields),save(fields)].map(async p=>linkOf(await p)));
+  ids.push(await linkOf(await save({...fields,title:'Something else'})));
+  assert.equal(new Set(ids).size,1);
+  const page=await (await fetch(bridge+'/instructor?course=course-a&deployment=sim-1',{headers:{Cookie:await dashboardCookie()}})).text();
+  assert.equal(page.split('>'+title+'</option>').length-1,1);
+  assert.doesNotMatch(page,/Something else/);
 });
 
 /**
@@ -853,4 +824,178 @@ test('single-use limits are independent for separate Canvas placements',async()=
   const second=new URL(b.post.headers.get('location'));
   assert.notEqual(first.searchParams.get('generation'),second.searchParams.get('generation'));
   assert.equal(first.searchParams.get('user'),second.searchParams.get('user'));
+});
+
+test('a rejected builder form keeps what was typed and says what to correct',async()=>{
+  const {save}=await openBuilder();
+  const bad=await save({title:'Week 3 <survey>',destination:'https://not-approved.example/x',scope:'activity',generation_mode:'reuse_generation',participation:'on',param_participation:'pid'});
+  assert.equal(bad.status,400);
+  const html=await bad.text();
+  assert.match(html,/not on the approved list/);
+  assert.equal(hidden(html,'title'),'Week 3 &lt;survey&gt;');
+  assert.equal(hidden(html,'param_participation'),'pid');
+  assert.match(html,/<option value="activity" selected>/);
+  assert.match(html,/<option value="reuse_generation" selected>/);
+  assert.match(html,/name="participation" checked/);
+  assert.match(html,/name="user" >/,'An unticked box must stay unticked');
+  const fixed=await save({title:'Week 3',destination:sim+'/activity',scope:'activity'});
+  assert.equal(fixed.status,200,'The same request from Canvas must still be usable');
+});
+
+test('an assignment pointed at another activity reopens after an instructor visits it',async()=>{
+  const placement='repointed-'+crypto.randomUUID();
+  assert.equal((await launch({user:'repoint-student',link:'sim-activity-a',placement})).post.status,303);
+  const changed={link:'sim-activity-a',placement,customLink:'sim-activity-b'};
+  const before=await launch({user:'repoint-student',...changed});
+  assert.equal(before.post.status,403);
+  assert.match(await before.post.text(),/Ask them to open it once/);
+  assert.equal((await launch({role:'instructor',user:'teacher-1',...changed})).post.status,303);
+  const after=await launch({user:'repoint-student',...changed});
+  assert.equal(after.post.status,303);
+  assert.equal(new URL(after.post.headers.get('location')).searchParams.get('link'),'sim-activity-b');
+});
+
+test('an activity copied into another course explains itself to students and instructors',async()=>{
+  const student=await launch({user:'copy-student',course:'course-copy',link:'sim-activity-a'});
+  assert.equal(student.post.status,403);
+  assert.match(await student.post.text(),/copied from another course.*tell your instructor/);
+  const teacher=await launch({role:'instructor',user:'teacher-9',course:'course-copy',link:'sim-activity-a'});
+  assert.equal(teacher.post.status,403);
+  assert.ok(teacher.post.headers.get('x-bridge-reference'));
+  assert.match(await teacher.post.text(),/create the activity for this course/);
+});
+
+test('staff and Student View visits are recorded but never counted as students',async()=>{
+  const link=await createActivityWithMode('new_each_time');
+  await launch({user:'counted-student',link});
+  await launch({role:'instructor',user:'teacher-1',link});
+  await launch({role:'ta',user:'ta-count',link});
+  await launch({role:'testuser',user:'student-view',link});
+  const cookie=await dashboardCookie();
+  const at=bridge+'/instructor?course=course-a&deployment=sim-1&link='+link;
+  const page=await (await fetch(at,{headers:{Cookie:cookie}})).text();
+  assert.match(page,/<b>4<\/b> launches/);
+  assert.match(page,/<b>1<\/b> students/);
+  for(const role of ['Learner','Instructor','Teaching assistant','Test student'])assert.match(page,new RegExp('<td>'+role+'</td>'));
+  const csv=await (await fetch(bridge+'/instructor/export?course=course-a&deployment=sim-1&type=launches&link='+link,{headers:{Cookie:cookie}})).text();
+  assert.match(csv.split('\r\n')[0],/launch_role/);
+  assert.equal(csv.split('"learner"').length-1,1);
+});
+
+test('date filters include the whole last day and refuse a value that is not a date',async()=>{
+  const link=await createActivityWithMode('new_each_time');
+  await launch({user:'date-student',link});
+  const cookie=await dashboardCookie(),today=new Date().toISOString().slice(0,10);
+  const get=(path,range)=>fetch(bridge+path+'?course=course-a&deployment=sim-1&link='+link+'&'+new URLSearchParams(range),{headers:{Cookie:cookie}});
+  assert.match(await (await get('/instructor',{since:today,until:today})).text(),/<b>1<\/b> launches/);
+  assert.match(await (await get('/instructor',{until:'2020-01-01'})).text(),/<b>0<\/b> launches/);
+  const csv=await (await get('/instructor/export',{type:'launches',since:today,until:today})).text();
+  assert.equal(csv.trim().split('\r\n').length,2);
+  for(const path of ['/instructor','/instructor/export'])assert.equal((await get(path,{since:'last week'})).status,400);
+});
+
+test('two courses can stay open in one browser, and a changed role ends the session',async()=>{
+  const a=await dashboardCookie('teacher-two'),b=await dashboardCookie('teacher-two','course-b');
+  assert.notEqual(a.split('=')[0],b.split('=')[0]);
+  const open=course=>fetch(bridge+'/instructor?course='+course+'&deployment=sim-1',{headers:{Cookie:a+'; '+b}});
+  assert.equal((await open('course-a')).status,200);
+  assert.equal((await open('course-b')).status,200);
+  const swapped=await fetch(bridge+'/instructor?course=course-b&deployment=sim-1',{headers:{Cookie:b.split('=')[0]+'='+a.slice(a.indexOf('=')+1)}});
+  assert.equal(swapped.status,403,'A session signed for one course must not open another');
+  assert.equal((await launch({role:'student',user:'teacher-two',link:'sim-activity-a'})).post.status,303);
+  assert.equal((await open('course-a')).status,403);
+  assert.equal((await open('course-b')).status,200);
+});
+
+test('participation codes are in the protected mapping export',async()=>{
+  const {save}=await openBuilder();
+  const html=await (await save({title:'Survey',destination:sim+'/activity',participation:'on'})).text();
+  const id=JSON.parse(Buffer.from(hidden(html,'JWT').split('.')[1],'base64url'))['https://purl.imsglobal.org/spec/lti-dl/claim/content_items'][0].custom.bridge_link_id;
+  const visit=await launch({user:'survey-student',link:id});
+  const code=new URL(visit.post.headers.get('location')).searchParams.get('participation');
+  const csv=await (await fetch(bridge+'/instructor/export?course=course-a&deployment=sim-1&type=identities',{headers:{Cookie:await dashboardCookie()}})).text();
+  const row=csv.split('\r\n').find(line=>line.includes(code));
+  assert.match(row,/"survey-student".*"participation"/);
+});
+
+test('a storage launch accepts either proof, and forwards without a redirect the browser can block',async()=>{
+  const begin=async()=>{
+    const first=await fetch(sim+'/start?'+new URLSearchParams({user:'either-proof',link:'sim-activity-external',storage:'1'}),{redirect:'manual'});
+    const page=await fetch(first.headers.get('location'),{redirect:'manual'});
+    assert.equal(page.status,200);
+    const html=await page.text(),attr=name=>decodeHtml(html.match(new RegExp('data-'+name+'="([^"]*)"'))[1]);
+    const form=await (await fetch(attr('redirect'))).text();
+    return {cookie:page.headers.get('set-cookie').split(';')[0],proof:attr('proof'),
+      body:{state:hidden(form,'state'),id_token:hidden(form,'id_token'),lti_storage_target:'post_message_forwarding'}};
+  };
+  const post=(body,headers={})=>fetch(bridge+'/lti/launch',{method:'POST',headers,body:new URLSearchParams(body),redirect:'manual'});
+  // New tab: first-party cookie, no storage frame.
+  const tab=await begin();
+  assert.equal((await post(tab.body,{Cookie:tab.cookie})).status,303);
+  // Embedded: no cookie. The first answer asks the frame for the proof.
+  const frame=await begin();
+  const ask=await post(frame.body);
+  assert.equal(ask.status,200);
+  assert.match(await ask.text(),/data-mode="get"/);
+  assert.equal((await post({...frame.body,storage_proof:'A'.repeat(27)},{Origin:bridge})).status,403);
+  assert.equal((await post({...frame.body,storage_proof:frame.proof},{Origin:'https://attacker.invalid'})).status,403);
+  const opened=await post({...frame.body,storage_proof:frame.proof},{Origin:bridge});
+  assert.equal(opened.status,200);
+  const target=decodeHtml((await opened.text()).match(/id="forward-link" href="([^"]+)"/)[1]);
+  assert.match(target,/^http:\/\/127\.0\.0\.1:8791\/activity\?/);
+  // Another person's cookie is no proof.
+  const other=await begin();
+  assert.match(await (await post(other.body,{Cookie:tab.cookie})).text(),/data-mode="get"/);
+});
+
+test('an unreadable request gets the normal error page with a reference',async()=>{
+  for(const path of ['/lti/live-code','/instructor/create','/instructor/continue?interactive=1']){
+    const res=await fetch(bridge+path,{method:'POST',headers:{'Content-Type':'application/json',Origin:bridge},body:'{}'});
+    assert.equal(res.status,500,path);
+    assert.ok(res.headers.get('x-bridge-reference'),path);
+    assert.match(res.headers.get('content-security-policy')||'',/default-src 'none'/);
+  }
+});
+
+/** Course settings as the instructor's own form sends them. */
+async function saveSettings(cookie,course,fields){
+  const at=bridge+'/instructor/settings?course='+course+'&deployment=sim-1';
+  const page=await (await fetch(at,{headers:{Cookie:cookie}})).text();
+  const saved=await fetch(bridge+'/instructor/settings',{method:'POST',headers:{Cookie:cookie,Origin:bridge},
+    body:new URLSearchParams({course,deployment:'sim-1',csrf:hidden(page,'csrf'),...fields})});
+  assert.equal(saved.status,200);
+  return {before:page,after:await saved.text()};
+}
+test('an instructor can let teaching assistants in, and turning it off ends their open sessions',async()=>{
+  const course='course-ta',teacher=await dashboardCookie('teacher-ta',course);
+  assert.equal((await launch({role:'ta',kind:'dashboard',user:'ta-2',course})).post.status,403);
+  const {before,after}=await saveSettings(teacher,course,{assistant_access:'on'});
+  assert.match(before,/name="assistant_access" >/,'Off until chosen');
+  assert.match(after,/name="assistant_access" checked>/);
+  const ta=await dashboardCookieAs('ta','ta-2',course);
+  const open=path=>fetch(bridge+path+'?course='+course+'&deployment=sim-1&type=identities',{headers:{Cookie:ta}});
+  const page=await open('/instructor');
+  assert.equal(page.status,200);
+  assert.doesNotMatch(await page.text(),/instructor\/settings/);
+  assert.equal((await open('/instructor/export')).status,200);
+  assert.equal((await open('/instructor/settings')).status,403,'An assistant cannot change the settings');
+  assert.equal((await launch({role:'ta',kind:'deep',user:'ta-2',course})).post.status,200);
+  assert.equal((await launch({role:'ta',kind:'dashboard',user:'ta-2',course:'course-b'})).post.status,403,'Other courses are unaffected');
+  await saveSettings(teacher,course,{});
+  for(const path of ['/instructor','/instructor/export'])assert.equal((await open(path)).status,403);
+});
+test('Canvas user IDs are kept only when the instructor chooses, and are deleted when that is turned off',async()=>{
+  const cookie=await dashboardCookie(),user='roster-student',visit={user,link:'sim-activity-a',canvasId:'555001'};
+  const row=async()=>(await (await fetch(bridge+'/instructor/export?course=course-a&deployment=sim-1&type=identities',{headers:{Cookie:cookie}})).text()).split('\r\n').find(line=>line.startsWith('"'+user+'"'));
+  assert.equal((await launch(visit)).post.status,303);
+  assert.doesNotMatch(await row(),/555001/);
+  await saveSettings(cookie,'course-a',{keep_canvas_user_id:'on'});
+  const sent=await launch(visit);
+  assert.match(await row(),/^"roster-student","555001"/);
+  assert.ok(!sent.post.headers.get('location').includes('555001'),'The ID must never reach the activity');
+  await launch({user:'roster-unresolved',link:'sim-activity-a',canvasId:'$Canvas.user.id'});
+  await saveSettings(cookie,'course-a',{});
+  assert.match(await row(),/^"roster-student","",/);
+  await launch(visit);
+  assert.doesNotMatch(await row(),/555001/);
 });
